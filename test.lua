@@ -13,7 +13,6 @@ local HttpService = game:GetService("HttpService")
 local LocalPlayer = Players.LocalPlayer
 local TWEEN_INFO = TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
--- Automatically detect running exploit executor name
 local function getExecutorName()
 	local success, name = pcall(function()
 		return identifyexecutor and identifyexecutor() or (syn and "Synapse" or (KRNL_LOADED and "Krnl" or (fluxus and "Fluxus" or "Delta")))
@@ -155,10 +154,15 @@ function Library.CreateWindow(config)
 	local soundEnabled = (config.SoundButtons ~= false)
 	local userConfig = config.User or nil
 	local searchBarEnabled = (config.UiSearchBar == true)
-	
+
 	local pillUIWavesEnabled = (config.PillUIWaves == true)
 	local pillUIFPSEnabled = (config.PillUIFPS == true)
-	local loadingXUIEnabled = (config.LoadingXUI == true)
+
+	-- Supports LoadingXUI as boolean or table, plus top-level LoadingTitle / LoadingSubtitle
+	local loadingCfg = type(config.LoadingXUI) == "table" and config.LoadingXUI or {}
+	local loadingXUIEnabled = (config.LoadingXUI == true) or (type(config.LoadingXUI) == "table" and config.LoadingXUI.Enabled ~= false)
+	local loadingTitleText = config.LoadingTitle or config.loadingTitle or loadingCfg.LoadingTitle or loadingCfg.Title or titleText
+	local loadingSubtitleText = config.LoadingSubtitle or config.loadingSubtitle or loadingCfg.LoadingSubtitle or loadingCfg.Subtitle or subText
 
 	local parentBase = getProtectedParent()
 	local existingFolder = parentBase:FindFirstChild("SR_DedicatedFolder")
@@ -168,11 +172,12 @@ function Library.CreateWindow(config)
 
 	local window = {}
 	local searchFilterCallback = nil
-	
+
 	local ScreenGui = Instance.new("ScreenGui")
 	ScreenGui.Name = "SR_MainGui"
 	ScreenGui.Parent = getProtectedParent()
 	ScreenGui.ResetOnSpawn = false
+	ScreenGui.IgnoreGuiInset = true
 
 	local targetWidth = 682
 	local targetHeight = 310
@@ -187,15 +192,15 @@ function Library.CreateWindow(config)
 	Main.Visible = not loadingXUIEnabled
 	Main.Parent = ScreenGui
 
-	-- References for top pills so they can fade in after loading
 	local WavesStatsFrame = nil
 	local StatsFrame = nil
 
-	-- Advanced CRT Kinetic Phosphor Loader Component
 	if loadingXUIEnabled then
 		local MainFrame = Instance.new("Frame")
 		MainFrame.Name = "MainFrame"
-		MainFrame.Size = UDim2.new(1, 0, 1, 0)
+		MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+		MainFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+		MainFrame.Size = UDim2.new(1, 160, 1, 160)
 		MainFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
 		MainFrame.BackgroundTransparency = 0.1
 		MainFrame.BorderSizePixel = 0
@@ -300,7 +305,7 @@ function Library.CreateWindow(config)
 		HubTitle.BackgroundTransparency = 1
 		HubTitle.ZIndex = 104
 		HubTitle.Font = Enum.Font.GothamBold
-		HubTitle.Text = titleText
+		HubTitle.Text = loadingTitleText
 		HubTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
 		HubTitle.TextScaled = true
 		HubTitle.TextTransparency = 1
@@ -318,7 +323,7 @@ function Library.CreateWindow(config)
 		Subtitle.BackgroundTransparency = 1
 		Subtitle.ZIndex = 104
 		Subtitle.Font = Enum.Font.Code
-		Subtitle.Text = subText
+		Subtitle.Text = loadingSubtitleText
 		Subtitle.TextColor3 = Color3.fromRGB(150, 150, 150)
 		Subtitle.TextScaled = true
 		Subtitle.TextTransparency = 1
@@ -515,7 +520,6 @@ function Library.CreateWindow(config)
 			task.wait(0.55)
 			MainFrame:Destroy()
 
-			-- Show and pop main window and top pills
 			Main.Visible = true
 			Main.Size = UDim2.new(0, 0, 0, 0)
 			Main.Position = UDim2.new(0.5, 0, 0.45, 0)
@@ -610,7 +614,6 @@ function Library.CreateWindow(config)
 		end
 	end)
 
-	-- Minimized Floating Circle Toggle Button
 	local ToggleBtnOuter = Instance.new("Frame")
 	ToggleBtnOuter.Name = "ToggleBtnOuter"
 	ToggleBtnOuter.Size = UDim2.new(0, 44, 0, 44)
@@ -674,7 +677,6 @@ function Library.CreateWindow(config)
 		ToggleBtnOuter.Visible = false
 	end)
 
-	-- Bottom-Right Corner Resizing Handle
 	local ResizeHandle = Instance.new("TextButton")
 	ResizeHandle.Name = "ResizeHandle"
 	ResizeHandle.Size = UDim2.new(0, 24, 0, 24)
@@ -889,7 +891,6 @@ function Library.CreateWindow(config)
 
 	makeDraggable(Topbar, Main)
 
-	-- 1. Tapable Interactive Profile & Stats Pill (Top-Middle)
 	local OnlineCardLbl = nil
 	local FpsCardLbl = nil
 	local PingCardLbl = nil
@@ -1295,7 +1296,6 @@ function Library.CreateWindow(config)
 		makeDraggable(WavesStatsFrame, WavesStatsFrame)
 	end
 
-	-- 2. Top-Right Mini Stats Pill (MS, FPS, PLAYERS)
 	local PingLabel, FpsLabel, PlayersLabel = nil, nil, nil
 
 	if pillUIFPSEnabled then
@@ -1406,7 +1406,6 @@ function Library.CreateWindow(config)
 		makeDraggable(StatsFrame, StatsFrame)
 	end
 
-	-- Stable FPS & Ping Tracker Loop
 	local frameCount = 0
 	local fpsTimer = 0
 	local currentFps = 60
@@ -1441,7 +1440,6 @@ function Library.CreateWindow(config)
 		end)
 	end)
 
-	-- Search Bar with Left SearchListIcon and Right TextBox Input
 	local SearchBox = nil
 	if searchBarEnabled then
 		local SearchContainer = Instance.new("Frame")
@@ -1456,7 +1454,6 @@ function Library.CreateWindow(config)
 		SearchCorner.CornerRadius = UDim.new(0, 30)
 		SearchCorner.Parent = SearchContainer
 
-		-- Left Frame with SearchListIcon
 		local LeftIconFrame = Instance.new("Frame")
 		LeftIconFrame.Name = "LeftIconFrame"
 		LeftIconFrame.Size = UDim2.new(0, 28, 1, 0)
@@ -1472,7 +1469,6 @@ function Library.CreateWindow(config)
 		SearchIcon.ImageColor3 = Color3.fromRGB(160, 160, 175)
 		SearchIcon.Parent = LeftIconFrame
 
-		-- Right Side TextBox Input Box
 		SearchBox = Instance.new("TextBox")
 		SearchBox.Name = "SearchBox"
 		SearchBox.Size = UDim2.new(1, -32, 1, 0)
@@ -1494,7 +1490,7 @@ function Library.CreateWindow(config)
 			end
 		end)
 	end
-	
+
 	local tabYOffset = searchBarEnabled and 84 or 52
 	local tabBottomOffset = (userConfig and userConfig.Enabled ~= false) and (searchBarEnabled and -155 or -120) or (searchBarEnabled and -88 or -55)
 
@@ -1514,7 +1510,6 @@ function Library.CreateWindow(config)
 	TabList.SortOrder = Enum.SortOrder.LayoutOrder
 	TabList.Parent = TabContainer
 
-	-- Bottom-Left Profile Card
 	if userConfig and userConfig.Enabled ~= false then
 		local isAnonymous = (userConfig.Anonymous == true)
 		local ProfileCard = Instance.new("TextButton")
@@ -1614,7 +1609,7 @@ function Library.CreateWindow(config)
 		local TabBtn, Page, FlashlightBeam, GlowLine, DotContainer
 		local hasTag = false
 		local activeEmberTask = nil
-		
+
 		pcall(function()
 			if type(tabConfig) == "string" then
 				tabConfig = { name = tabConfig }
