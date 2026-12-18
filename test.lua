@@ -1,4 +1,4 @@
---// RealmUI Module (Window-Only Theme + Dual Moving Corner Lines + Smooth Drag)
+--// RealmUI Module (Window-Only Theme + Silent FPS Radar + 10x Christmas Theme + Smooth Drag)
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
@@ -42,35 +42,47 @@ local Themes = {
 		Border = Color3.fromRGB(255, 255, 255),
 		LineA = Color3.fromRGB(255, 255, 255),
 		LineB = Color3.fromRGB(190, 190, 190),
+		LineC = Color3.fromRGB(255, 255, 255),
 		Text = Color3.fromRGB(255, 255, 255),
 		Muted = Color3.fromRGB(155, 155, 155),
 		ToggleOn = Color3.fromRGB(255, 255, 255),
 		ToggleOff = Color3.fromRGB(36, 36, 36),
 		ToggleThumbOn = Color3.fromRGB(0, 0, 0),
 		IconTint = Color3.fromRGB(255, 255, 255),
-		PillDot = Color3.fromRGB(46, 204, 113),
+		SnowEnabled = false,
 	},
 	Christmas = {
-		Shell = Color3.fromRGB(9, 17, 13),
-		Rail = Color3.fromRGB(13, 24, 19),
-		Surface = Color3.fromRGB(18, 32, 25),
-		SurfaceAlt = Color3.fromRGB(32, 18, 22),
-		GradA = Color3.fromRGB(22, 44, 33),
-		GradB = Color3.fromRGB(14, 10, 12),
-		Accent = Color3.fromRGB(255, 255, 255),
-		AccentSoft = Color3.fromRGB(235, 245, 238),
-		Border = Color3.fromRGB(255, 255, 255),
-		LineA = Color3.fromRGB(235, 58, 68),
-		LineB = Color3.fromRGB(42, 205, 112),
-		Text = Color3.fromRGB(255, 255, 255),
-		Muted = Color3.fromRGB(186, 206, 195),
-		ToggleOn = Color3.fromRGB(42, 205, 112),
-		ToggleOff = Color3.fromRGB(46, 24, 28),
-		ToggleThumbOn = Color3.fromRGB(255, 255, 255),
-		IconTint = Color3.fromRGB(255, 255, 255),
-		PillDot = Color3.fromRGB(46, 204, 113),
+		Shell = Color3.fromRGB(7, 17, 15),
+		Rail = Color3.fromRGB(10, 25, 21),
+		Surface = Color3.fromRGB(16, 36, 30),
+		SurfaceAlt = Color3.fromRGB(44, 15, 21),
+		GradA = Color3.fromRGB(14, 48, 36),
+		GradB = Color3.fromRGB(28, 8, 14),
+		Accent = Color3.fromRGB(255, 224, 130),
+		AccentSoft = Color3.fromRGB(196, 242, 224),
+		Border = Color3.fromRGB(255, 238, 196),
+		LineA = Color3.fromRGB(255, 59, 77),
+		LineB = Color3.fromRGB(46, 232, 132),
+		LineC = Color3.fromRGB(255, 214, 102),
+		Text = Color3.fromRGB(246, 252, 249),
+		Muted = Color3.fromRGB(174, 214, 198),
+		ToggleOn = Color3.fromRGB(46, 232, 132),
+		ToggleOff = Color3.fromRGB(54, 18, 25),
+		ToggleThumbOn = Color3.fromRGB(7, 17, 15),
+		IconTint = Color3.fromRGB(255, 238, 196),
+		SnowEnabled = true,
 	},
 }
+
+local function getFpsRadarColor(fps)
+	if fps >= 50 then
+		return Color3.fromRGB(46, 224, 122) -- Green
+	elseif fps >= 30 then
+		return Color3.fromRGB(250, 204, 21) -- Yellow
+	else
+		return Color3.fromRGB(239, 68, 68) -- Red
+	end
+end
 
 local function resolveTheme(name)
 	if type(name) == "table" then
@@ -230,13 +242,14 @@ local function attachDualMovingBorders(target, theme, thickness)
 	local gradA = Instance.new("UIGradient")
 	gradA.Color = ColorSequence.new({
 		ColorSequenceKeypoint.new(0, theme.LineA),
-		ColorSequenceKeypoint.new(0.5, theme.LineB),
+		ColorSequenceKeypoint.new(0.35, theme.LineC or theme.LineB),
+		ColorSequenceKeypoint.new(0.7, theme.LineB),
 		ColorSequenceKeypoint.new(1, theme.LineA),
 	})
 	gradA.Transparency = NumberSequence.new({
 		NumberSequenceKeypoint.new(0, 0),
 		NumberSequenceKeypoint.new(0.18, 0.08),
-		NumberSequenceKeypoint.new(0.45, 0.95),
+		NumberSequenceKeypoint.new(0.45, 0.92),
 		NumberSequenceKeypoint.new(0.72, 0.08),
 		NumberSequenceKeypoint.new(1, 0),
 	})
@@ -252,7 +265,7 @@ local function attachDualMovingBorders(target, theme, thickness)
 	gradB.Rotation = 180
 	gradB.Color = ColorSequence.new({
 		ColorSequenceKeypoint.new(0, theme.LineB),
-		ColorSequenceKeypoint.new(0.5, theme.LineA),
+		ColorSequenceKeypoint.new(0.5, theme.LineC or theme.LineA),
 		ColorSequenceKeypoint.new(1, theme.LineB),
 	})
 	gradB.Transparency = NumberSequence.new({
@@ -269,13 +282,54 @@ local function attachDualMovingBorders(target, theme, thickness)
 		while strokeA and strokeA.Parent and gradA and gradA.Parent do
 			rotA += 360
 			rotB -= 360
-			TweenService:Create(gradA, TweenInfo.new(2.8, Enum.EasingStyle.Linear), { Rotation = rotA }):Play()
-			TweenService:Create(gradB, TweenInfo.new(3.4, Enum.EasingStyle.Linear), { Rotation = rotB }):Play()
-			task.wait(2.8)
+			TweenService:Create(gradA, TweenInfo.new(2.6, Enum.EasingStyle.Linear), { Rotation = rotA }):Play()
+			TweenService:Create(gradB, TweenInfo.new(3.2, Enum.EasingStyle.Linear), { Rotation = rotB }):Play()
+			task.wait(2.6)
 		end
 	end)
 
 	return strokeA, strokeB
+end
+
+local function attachHolidaySnow(parentFrame, zIndex)
+	local snowHolder = Instance.new("Frame")
+	snowHolder.Name = "HolidaySnow"
+	snowHolder.Size = UDim2.new(1, 0, 1, 0)
+	snowHolder.BackgroundTransparency = 1
+	snowHolder.ClipsDescendants = true
+	snowHolder.ZIndex = zIndex or 2
+	snowHolder.Parent = parentFrame
+
+	local rng = Random.new()
+	for i = 1, 14 do
+		local flake = Instance.new("Frame")
+		local size = rng:NextInteger(2, 4)
+		flake.Size = UDim2.new(0, size, 0, size)
+		flake.Position = UDim2.new(rng:NextNumber(0.02, 0.98), 0, rng:NextNumber(-0.2, 0.9), 0)
+		flake.BackgroundColor3 = (i % 4 == 0) and Color3.fromRGB(255, 224, 130) or Color3.fromRGB(240, 250, 255)
+		flake.BackgroundTransparency = rng:NextNumber(0.25, 0.65)
+		flake.BorderSizePixel = 0
+		flake.ZIndex = snowHolder.ZIndex
+		flake.Parent = snowHolder
+		Instance.new("UICorner", flake).CornerRadius = UDim.new(1, 0)
+
+		task.spawn(function()
+			task.wait(rng:NextNumber(0, 1.5))
+			while flake and flake.Parent do
+				local startX = rng:NextNumber(0.02, 0.98)
+				local driftX = math.clamp(startX + rng:NextNumber(-0.08, 0.08), 0.02, 0.98)
+				local dur = rng:NextNumber(3.4, 6.2)
+				flake.Position = UDim2.new(startX, 0, -0.06, 0)
+				flake.BackgroundTransparency = rng:NextNumber(0.25, 0.6)
+				local tw = TweenService:Create(flake, TweenInfo.new(dur, Enum.EasingStyle.Linear), {
+					Position = UDim2.new(driftX, 0, 1.06, 0),
+					BackgroundTransparency = 0.92,
+				})
+				tw:Play()
+				tw.Completed:Wait()
+			end
+		end)
+	end
 end
 
 function RealmUI.CreateWindow(config)
@@ -334,6 +388,10 @@ function RealmUI.CreateWindow(config)
 	MainGrad.Rotation = 135
 	MainGrad.Parent = Main
 	attachDualMovingBorders(Main, Theme, 2.5)
+
+	if Theme.SnowEnabled then
+		attachHolidaySnow(Main, 2)
+	end
 
 	local ToggleBtnOuter = Instance.new("Frame")
 	ToggleBtnOuter.Name = "ToggleBtnOuter"
@@ -398,6 +456,10 @@ function RealmUI.CreateWindow(config)
 		Container.Parent = MainFrame
 		Instance.new("UICorner", Container).CornerRadius = UDim.new(0, 14)
 		attachDualMovingBorders(Container, Theme, 2.2)
+
+		if Theme.SnowEnabled then
+			attachHolidaySnow(Container, 101)
+		end
 
 		local HubTitle = Instance.new("TextLabel")
 		HubTitle.Size = UDim2.new(1, -24, 0, 26)
@@ -761,6 +823,8 @@ function RealmUI.CreateWindow(config)
 	local OnlineCardLbl, FpsCardLbl, PingCardLbl, PlrCardLbl = nil, nil, nil, nil
 	local waveBar1, waveBar2, waveBar3 = nil, nil, nil
 	local PingLabel, FpsLabel, PlayersLabel = nil, nil, nil
+	local RadarDot, RadarPulseHolder = nil, nil
+	local currentRadarColor = getFpsRadarColor(60)
 
 	if pillUIWavesEnabled then
 		WavesStatsFrame = Instance.new("TextButton")
@@ -785,14 +849,58 @@ function RealmUI.CreateWindow(config)
 		CollapsedContainer.ZIndex = 51
 		CollapsedContainer.Parent = WavesStatsFrame
 
-		local PingDot = Instance.new("Frame")
-		PingDot.Size = UDim2.new(0, 8, 0, 8)
-		PingDot.Position = UDim2.new(0, 13, 0.5, -4)
-		PingDot.BackgroundColor3 = Theme.PillDot
-		PingDot.BorderSizePixel = 0
-		PingDot.ZIndex = 52
-		PingDot.Parent = CollapsedContainer
-		Instance.new("UICorner", PingDot).CornerRadius = UDim.new(1, 0)
+		RadarPulseHolder = Instance.new("Frame")
+		RadarPulseHolder.Size = UDim2.new(0, 24, 0, 24)
+		RadarPulseHolder.Position = UDim2.new(0, 5, 0.5, -12)
+		RadarPulseHolder.BackgroundTransparency = 1
+		RadarPulseHolder.ZIndex = 52
+		RadarPulseHolder.Parent = CollapsedContainer
+
+		RadarDot = Instance.new("Frame")
+		RadarDot.AnchorPoint = Vector2.new(0.5, 0.5)
+		RadarDot.Size = UDim2.new(0, 8, 0, 8)
+		RadarDot.Position = UDim2.new(0.5, 0, 0.5, 0)
+		RadarDot.BackgroundColor3 = currentRadarColor
+		RadarDot.BorderSizePixel = 0
+		RadarDot.ZIndex = 54
+		RadarDot.Parent = RadarPulseHolder
+		Instance.new("UICorner", RadarDot).CornerRadius = UDim.new(1, 0)
+
+		-- Silent 1-second radar wave ring (no audio)
+		task.spawn(function()
+			while RadarPulseHolder and RadarPulseHolder.Parent do
+				if RadarDot then
+					local ring = Instance.new("Frame")
+					ring.AnchorPoint = Vector2.new(0.5, 0.5)
+					ring.Position = UDim2.new(0.5, 0, 0.5, 0)
+					ring.Size = UDim2.new(0, 8, 0, 8)
+					ring.BackgroundTransparency = 1
+					ring.BorderSizePixel = 0
+					ring.ZIndex = 53
+					ring.Parent = RadarPulseHolder
+					Instance.new("UICorner", ring).CornerRadius = UDim.new(1, 0)
+
+					local stroke = Instance.new("UIStroke")
+					stroke.Color = currentRadarColor
+					stroke.Thickness = 1.6
+					stroke.Transparency = 0.1
+					stroke.Parent = ring
+
+					local twSize = TweenService:Create(ring, TweenInfo.new(0.85, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+						Size = UDim2.new(0, 22, 0, 22),
+					})
+					local twFade = TweenService:Create(stroke, TweenInfo.new(0.85, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+						Transparency = 1,
+					})
+					twSize:Play()
+					twFade:Play()
+					task.delay(0.9, function()
+						if ring and ring.Parent then ring:Destroy() end
+					end)
+				end
+				task.wait(1)
+			end
+		end)
 
 		local CenterIcon = Instance.new("ImageLabel")
 		CenterIcon.Size = UDim2.new(0, 16, 0, 16)
@@ -834,7 +942,7 @@ function RealmUI.CreateWindow(config)
 		local function makeWaveBar()
 			local bar = Instance.new("Frame")
 			bar.Size = UDim2.new(0, 4, 0, 8)
-			bar.BackgroundColor3 = Theme.PillDot
+			bar.BackgroundColor3 = currentRadarColor
 			bar.BorderSizePixel = 0
 			bar.ZIndex = 53
 			bar.Parent = WaveContainer
@@ -1008,6 +1116,7 @@ function RealmUI.CreateWindow(config)
 				currentFps = math.floor((frameCount / fpsTimer) + 0.5)
 				frameCount = 0
 				fpsTimer = 0
+				currentRadarColor = getFpsRadarColor(currentFps)
 			end
 
 			local ping = math.floor(LocalPlayer:GetNetworkPing() * 1000)
@@ -1019,6 +1128,10 @@ function RealmUI.CreateWindow(config)
 			if PingCardLbl then PingCardLbl.Text = "Ping " .. ping .. " ms" end
 			if PlrCardLbl then PlrCardLbl.Text = "Players " .. plrCount end
 
+			if RadarDot then
+				RadarDot.BackgroundColor3 = currentRadarColor
+			end
+
 			if waveBar1 and waveBar2 and waveBar3 then
 				local t = os.clock() * 4.5
 				local alpha = math.clamp(dt * 12, 0, 1)
@@ -1028,6 +1141,9 @@ function RealmUI.CreateWindow(config)
 				waveBar1.Size = UDim2.new(0, 4, 0, math.floor(smoothH1))
 				waveBar2.Size = UDim2.new(0, 4, 0, math.floor(smoothH2))
 				waveBar3.Size = UDim2.new(0, 4, 0, math.floor(smoothH3))
+				waveBar1.BackgroundColor3 = currentRadarColor
+				waveBar2.BackgroundColor3 = currentRadarColor
+				waveBar3.BackgroundColor3 = currentRadarColor
 			end
 		end)
 	end)
@@ -1062,7 +1178,7 @@ function RealmUI.CreateWindow(config)
 		local GlowLine = Instance.new("Frame")
 		GlowLine.Size = UDim2.new(0, 3, 0, 16)
 		GlowLine.Position = UDim2.new(0, 4, 0.5, -8)
-		GlowLine.BackgroundColor3 = Theme.Text
+		GlowLine.BackgroundColor3 = Theme.Accent
 		GlowLine.BackgroundTransparency = 1
 		GlowLine.BorderSizePixel = 0
 		GlowLine.ZIndex = 7
