@@ -1,4 +1,4 @@
---// RealmUI Module (Delta Layout + Dual Moving Corner Lines + Live Themes)
+--// RealmUI Module (Window-Only Theme + Dual Moving Corner Lines + Smooth Drag)
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
@@ -48,6 +48,7 @@ local Themes = {
 		ToggleOff = Color3.fromRGB(36, 36, 36),
 		ToggleThumbOn = Color3.fromRGB(0, 0, 0),
 		IconTint = Color3.fromRGB(255, 255, 255),
+		PillDot = Color3.fromRGB(46, 204, 113),
 	},
 	Christmas = {
 		Shell = Color3.fromRGB(9, 17, 13),
@@ -67,6 +68,7 @@ local Themes = {
 		ToggleOff = Color3.fromRGB(46, 24, 28),
 		ToggleThumbOn = Color3.fromRGB(255, 255, 255),
 		IconTint = Color3.fromRGB(255, 255, 255),
+		PillDot = Color3.fromRGB(46, 204, 113),
 	},
 }
 
@@ -166,12 +168,14 @@ end
 
 local function makeDraggable(handle, object)
 	local dragging, dragInput, dragStart, startPos
+	local goalPos = object.Position
 
 	handle.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
 			dragStart = input.Position
 			startPos = object.Position
+			goalPos = startPos
 			input.Changed:Connect(function()
 				if input.UserInputState == Enum.UserInputState.End then dragging = false end
 			end)
@@ -187,7 +191,7 @@ local function makeDraggable(handle, object)
 	UserInputService.InputChanged:Connect(function(input)
 		if input == dragInput and dragging then
 			local delta = input.Position - dragStart
-			object.Position = UDim2.new(
+			goalPos = UDim2.new(
 				startPos.X.Scale,
 				startPos.X.Offset + delta.X,
 				startPos.Y.Scale,
@@ -195,9 +199,28 @@ local function makeDraggable(handle, object)
 			)
 		end
 	end)
+
+	RunService.RenderStepped:Connect(function(dt)
+		if not object or not object.Parent then return end
+		if dragging or (object.Position - goalPos).Magnitude > 0.5 then
+			local alpha = math.clamp(dt * 18, 0, 1)
+			local cur = object.Position
+			object.Position = UDim2.new(
+				cur.X.Scale + (goalPos.X.Scale - cur.X.Scale) * alpha,
+				cur.X.Offset + (goalPos.X.Offset - cur.X.Offset) * alpha,
+				cur.Y.Scale + (goalPos.Y.Scale - cur.Y.Scale) * alpha,
+				cur.Y.Offset + (goalPos.Y.Offset - cur.Y.Offset) * alpha
+			)
+		end
+	end)
+
+	return function(newPos)
+		goalPos = newPos
+		object.Position = newPos
+	end
 end
 
-local function attachDualMovingBorders(target, theme, thickness, registry)
+local function attachDualMovingBorders(target, theme, thickness)
 	local strokeA = Instance.new("UIStroke")
 	strokeA.Thickness = thickness or 2.4
 	strokeA.Color = Color3.fromRGB(255, 255, 255)
@@ -252,21 +275,6 @@ local function attachDualMovingBorders(target, theme, thickness, registry)
 		end
 	end)
 
-	local entry = {
-		apply = function(t)
-			gradA.Color = ColorSequence.new({
-				ColorSequenceKeypoint.new(0, t.LineA),
-				ColorSequenceKeypoint.new(0.5, t.LineB),
-				ColorSequenceKeypoint.new(1, t.LineA),
-			})
-			gradB.Color = ColorSequence.new({
-				ColorSequenceKeypoint.new(0, t.LineB),
-				ColorSequenceKeypoint.new(0.5, t.LineA),
-				ColorSequenceKeypoint.new(1, t.LineB),
-			})
-		end,
-	}
-	if registry then table.insert(registry, entry) end
 	return strokeA, strokeB
 end
 
@@ -277,8 +285,8 @@ function RealmUI.CreateWindow(config)
 	local hasTitle = hasText(config.name or config.Name)
 	local titleText = hasTitle and tostring(config.name or config.Name) or "REALM UI"
 	local subText = hasText(config.subtitle or config.Subtitle) and tostring(config.subtitle or config.Subtitle) or nil
-	local iconId = getIconAsset(config.UIicon or config.UiIcon)
-	if iconId == "" then iconId = LucideIcons.realm end
+	local currentIconAsset = getIconAsset(config.UIicon or config.UiIcon)
+	if currentIconAsset == "" then currentIconAsset = LucideIcons.realm end
 
 	local soundEnabled = (config.SoundButtons ~= false)
 	local userConfig = type(config.User) == "table" and config.User or nil
@@ -297,12 +305,6 @@ function RealmUI.CreateWindow(config)
 
 	local window = {}
 	local searchFilterCallback = nil
-	local borderUpdaters = {}
-	local themeListeners = {}
-
-	local function registerTheme(fn)
-		table.insert(themeListeners, fn)
-	end
 
 	local ScreenGui = Instance.new("ScreenGui")
 	ScreenGui.Name = "SR_MainGui"
@@ -331,9 +333,8 @@ function RealmUI.CreateWindow(config)
 	MainGrad.Color = ColorSequence.new(Theme.GradA, Theme.GradB)
 	MainGrad.Rotation = 135
 	MainGrad.Parent = Main
-	attachDualMovingBorders(Main, Theme, 2.5, borderUpdaters)
+	attachDualMovingBorders(Main, Theme, 2.5)
 
-	-- Circle Minimize/Restore Button using LucideIcons.realm
 	local ToggleBtnOuter = Instance.new("Frame")
 	ToggleBtnOuter.Name = "ToggleBtnOuter"
 	ToggleBtnOuter.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -346,20 +347,20 @@ function RealmUI.CreateWindow(config)
 	ToggleBtnOuter.ZIndex = 60
 	ToggleBtnOuter.Parent = ScreenGui
 	Instance.new("UICorner", ToggleBtnOuter).CornerRadius = UDim.new(1, 0)
-	attachDualMovingBorders(ToggleBtnOuter, Theme, 2.5, borderUpdaters)
+	attachDualMovingBorders(ToggleBtnOuter, Theme, 2.5)
 
 	local ToggleBtn = Instance.new("ImageButton")
 	ToggleBtn.Size = UDim2.new(0, 34, 0, 34)
 	ToggleBtn.Position = UDim2.new(0.5, -17, 0.5, -17)
 	ToggleBtn.BackgroundTransparency = 1
-	ToggleBtn.Image = LucideIcons.realm
+	ToggleBtn.Image = currentIconAsset
 	ToggleBtn.ImageColor3 = Theme.IconTint
 	ToggleBtn.ScaleType = Enum.ScaleType.Fit
 	ToggleBtn.ZIndex = 61
 	ToggleBtn.Parent = ToggleBtnOuter
 	Instance.new("UICorner", ToggleBtn).CornerRadius = UDim.new(1, 0)
 
-	makeDraggable(ToggleBtnOuter, ToggleBtnOuter)
+	local setTogglePos = makeDraggable(ToggleBtnOuter, ToggleBtnOuter)
 	makeDraggable(ToggleBtn, ToggleBtnOuter)
 
 	local function openWindow()
@@ -396,7 +397,7 @@ function RealmUI.CreateWindow(config)
 		Container.ZIndex = 101
 		Container.Parent = MainFrame
 		Instance.new("UICorner", Container).CornerRadius = UDim.new(0, 14)
-		attachDualMovingBorders(Container, Theme, 2.2, borderUpdaters)
+		attachDualMovingBorders(Container, Theme, 2.2)
 
 		local HubTitle = Instance.new("TextLabel")
 		HubTitle.Size = UDim2.new(1, -24, 0, 26)
@@ -464,7 +465,6 @@ function RealmUI.CreateWindow(config)
 		task.defer(openWindow)
 	end
 
-	-- Left Rail
 	local Rail = Instance.new("Frame")
 	Rail.Name = "Rail"
 	Rail.Size = UDim2.new(0, 152, 1, -16)
@@ -489,7 +489,7 @@ function RealmUI.CreateWindow(config)
 	WindowIcon.Size = UDim2.new(0, 20, 0, 20)
 	WindowIcon.Position = UDim2.new(0, 9, 0.5, -10)
 	WindowIcon.BackgroundTransparency = 1
-	WindowIcon.Image = iconId
+	WindowIcon.Image = currentIconAsset
 	WindowIcon.ImageColor3 = Theme.IconTint
 	WindowIcon.ZIndex = 6
 	WindowIcon.Parent = Topbar
@@ -508,9 +508,8 @@ function RealmUI.CreateWindow(config)
 	TitleLabel.ZIndex = 6
 	TitleLabel.Parent = Topbar
 
-	local SubTitleLabel = nil
 	if subText then
-		SubTitleLabel = Instance.new("TextLabel")
+		local SubTitleLabel = Instance.new("TextLabel")
 		SubTitleLabel.Size = UDim2.new(1, -40, 0, 13)
 		SubTitleLabel.Position = UDim2.new(0, 35, 0, 24)
 		SubTitleLabel.BackgroundTransparency = 1
@@ -526,7 +525,6 @@ function RealmUI.CreateWindow(config)
 
 	makeDraggable(Topbar, Main)
 
-	-- Header Strip
 	local HeaderStrip = Instance.new("Frame")
 	HeaderStrip.Size = UDim2.new(1, -174, 0, 40)
 	HeaderStrip.Position = UDim2.new(0, 166, 0, 8)
@@ -639,14 +637,12 @@ function RealmUI.CreateWindow(config)
 		tw:Play()
 		tw.Completed:Wait()
 		Main.Visible = false
-		ToggleBtnOuter.Position = UDim2.new(0.5, 0, 0.5, 0)
+		setTogglePos(UDim2.new(0.5, 0, 0.5, 0))
 		ToggleBtnOuter.Visible = true
 	end)
 
 	makeDraggable(HeaderStrip, Main)
 
-	-- Optional Search Bar
-	local SearchBox = nil
 	local railTop = (subText and 58 or 48)
 	if searchBarEnabled then
 		local SearchContainer = Instance.new("Frame")
@@ -657,7 +653,7 @@ function RealmUI.CreateWindow(config)
 		SearchContainer.Parent = Rail
 		Instance.new("UICorner", SearchContainer).CornerRadius = UDim.new(1, 0)
 
-		SearchBox = Instance.new("TextBox")
+		local SearchBox = Instance.new("TextBox")
 		SearchBox.Size = UDim2.new(1, -16, 1, 0)
 		SearchBox.Position = UDim2.new(0, 10, 0, 0)
 		SearchBox.BackgroundTransparency = 1
@@ -694,10 +690,9 @@ function RealmUI.CreateWindow(config)
 	TabList.SortOrder = Enum.SortOrder.LayoutOrder
 	TabList.Parent = TabContainer
 
-	local ProfileCard, AvatarImg, NameLbl, HandleLbl = nil, nil, nil, nil
 	if hasUserCard then
 		local isAnonymous = (userConfig.Anonymous == true)
-		ProfileCard = Instance.new("TextButton")
+		local ProfileCard = Instance.new("TextButton")
 		ProfileCard.Size = UDim2.new(1, -12, 0, 48)
 		ProfileCard.Position = UDim2.new(0, 6, 1, -54)
 		ProfileCard.BackgroundColor3 = Theme.Surface
@@ -707,7 +702,7 @@ function RealmUI.CreateWindow(config)
 		ProfileCard.Parent = Rail
 		Instance.new("UICorner", ProfileCard).CornerRadius = UDim.new(0, 10)
 
-		AvatarImg = Instance.new("ImageLabel")
+		local AvatarImg = Instance.new("ImageLabel")
 		AvatarImg.Size = UDim2.new(0, 30, 0, 30)
 		AvatarImg.Position = UDim2.new(0, 8, 0.5, -15)
 		AvatarImg.BackgroundColor3 = Theme.SurfaceAlt
@@ -723,7 +718,7 @@ function RealmUI.CreateWindow(config)
 			end)
 		end
 
-		NameLbl = Instance.new("TextLabel")
+		local NameLbl = Instance.new("TextLabel")
 		NameLbl.Size = UDim2.new(1, -44, 0, 15)
 		NameLbl.Position = UDim2.new(0, 42, 0, 8)
 		NameLbl.BackgroundTransparency = 1
@@ -736,7 +731,7 @@ function RealmUI.CreateWindow(config)
 		NameLbl.ZIndex = 7
 		NameLbl.Parent = ProfileCard
 
-		HandleLbl = Instance.new("TextLabel")
+		local HandleLbl = Instance.new("TextLabel")
 		HandleLbl.Size = UDim2.new(1, -44, 0, 13)
 		HandleLbl.Position = UDim2.new(0, 42, 0, 24)
 		HandleLbl.BackgroundTransparency = 1
@@ -763,17 +758,15 @@ function RealmUI.CreateWindow(config)
 	PagesHolder.Parent = Main
 	Instance.new("UICorner", PagesHolder).CornerRadius = UDim.new(0, 11)
 
-	-- Top PillUIWaves (shifted icon + white text & > button)
 	local OnlineCardLbl, FpsCardLbl, PingCardLbl, PlrCardLbl = nil, nil, nil, nil
 	local waveBar1, waveBar2, waveBar3 = nil, nil, nil
 	local PingLabel, FpsLabel, PlayersLabel = nil, nil, nil
-	local RestoreBtn, CenterIcon, CenterTitle, PingDot, ExpandedContainer = nil, nil, nil, nil, nil
 
 	if pillUIWavesEnabled then
 		WavesStatsFrame = Instance.new("TextButton")
 		WavesStatsFrame.Name = "WavesStatsFrame"
-		WavesStatsFrame.Size = UDim2.new(0, 202, 0, 34)
-		WavesStatsFrame.Position = UDim2.new(0.5, -101, 0, 8)
+		WavesStatsFrame.Size = UDim2.new(0, 206, 0, 34)
+		WavesStatsFrame.Position = UDim2.new(0.5, -103, 0, 8)
 		WavesStatsFrame.BackgroundColor3 = Theme.Shell
 		WavesStatsFrame.BackgroundTransparency = loadingXUIEnabled and 1 or 0.05
 		WavesStatsFrame.AutoButtonColor = false
@@ -782,8 +775,9 @@ function RealmUI.CreateWindow(config)
 		WavesStatsFrame.Visible = not loadingXUIEnabled
 		WavesStatsFrame.ZIndex = 50
 		WavesStatsFrame.Parent = ScreenGui
-		Instance.new("UICorner", WavesStatsFrame).CornerRadius = UDim.new(1, 0)
-		attachDualMovingBorders(WavesStatsFrame, Theme, 2.2, borderUpdaters)
+		local WavesCorner = Instance.new("UICorner", WavesStatsFrame)
+		WavesCorner.CornerRadius = UDim.new(1, 0)
+		attachDualMovingBorders(WavesStatsFrame, Theme, 2.2)
 
 		local CollapsedContainer = Instance.new("Frame")
 		CollapsedContainer.Size = UDim2.new(1, 0, 0, 34)
@@ -791,28 +785,28 @@ function RealmUI.CreateWindow(config)
 		CollapsedContainer.ZIndex = 51
 		CollapsedContainer.Parent = WavesStatsFrame
 
-		PingDot = Instance.new("Frame")
+		local PingDot = Instance.new("Frame")
 		PingDot.Size = UDim2.new(0, 8, 0, 8)
 		PingDot.Position = UDim2.new(0, 13, 0.5, -4)
-		PingDot.BackgroundColor3 = Theme.Text
+		PingDot.BackgroundColor3 = Theme.PillDot
 		PingDot.BorderSizePixel = 0
 		PingDot.ZIndex = 52
 		PingDot.Parent = CollapsedContainer
 		Instance.new("UICorner", PingDot).CornerRadius = UDim.new(1, 0)
 
-		CenterIcon = Instance.new("ImageLabel")
+		local CenterIcon = Instance.new("ImageLabel")
 		CenterIcon.Size = UDim2.new(0, 16, 0, 16)
-		CenterIcon.Position = UDim2.new(0, 36, 0.5, -8)
+		CenterIcon.Position = UDim2.new(0, 37, 0.5, -8)
 		CenterIcon.BackgroundTransparency = 1
-		CenterIcon.Image = LucideIcons.realm
+		CenterIcon.Image = currentIconAsset
 		CenterIcon.ImageColor3 = Theme.IconTint
 		CenterIcon.ZIndex = 52
 		CenterIcon.Parent = CollapsedContainer
 		Instance.new("UICorner", CenterIcon).CornerRadius = UDim.new(1, 0)
 
-		CenterTitle = Instance.new("TextLabel")
-		CenterTitle.Size = UDim2.new(1, -96, 1, 0)
-		CenterTitle.Position = UDim2.new(0, 58, 0, 0)
+		local CenterTitle = Instance.new("TextLabel")
+		CenterTitle.Size = UDim2.new(1, -98, 1, 0)
+		CenterTitle.Position = UDim2.new(0, 60, 0, 0)
 		CenterTitle.BackgroundTransparency = 1
 		CenterTitle.Text = titleText
 		CenterTitle.TextColor3 = Theme.Text
@@ -840,7 +834,7 @@ function RealmUI.CreateWindow(config)
 		local function makeWaveBar()
 			local bar = Instance.new("Frame")
 			bar.Size = UDim2.new(0, 4, 0, 8)
-			bar.BackgroundColor3 = Theme.Text
+			bar.BackgroundColor3 = Theme.PillDot
 			bar.BorderSizePixel = 0
 			bar.ZIndex = 53
 			bar.Parent = WaveContainer
@@ -849,14 +843,14 @@ function RealmUI.CreateWindow(config)
 		end
 		waveBar1, waveBar2, waveBar3 = makeWaveBar(), makeWaveBar(), makeWaveBar()
 
-		ExpandedContainer = Instance.new("Frame")
+		local ExpandedContainer = Instance.new("Frame")
 		ExpandedContainer.Size = UDim2.new(1, 0, 0, 134)
 		ExpandedContainer.Position = UDim2.new(0, 0, 0, 36)
 		ExpandedContainer.BackgroundColor3 = Theme.Rail
 		ExpandedContainer.Visible = false
 		ExpandedContainer.ZIndex = 51
 		ExpandedContainer.Parent = WavesStatsFrame
-		Instance.new("UICorner", ExpandedContainer).CornerRadius = UDim.new(0, 14)
+		Instance.new("UICorner", ExpandedContainer).CornerRadius = UDim.new(0, 10)
 
 		local execName = getExecutorName()
 		local gameName = "Roblox"
@@ -912,7 +906,7 @@ function RealmUI.CreateWindow(config)
 			end
 		end)
 
-		RestoreBtn = Instance.new("TextButton")
+		local RestoreBtn = Instance.new("TextButton")
 		RestoreBtn.Size = UDim2.new(1, -16, 0, 24)
 		RestoreBtn.Position = UDim2.new(0, 8, 0, 102)
 		RestoreBtn.BackgroundColor3 = Theme.SurfaceAlt
@@ -925,20 +919,23 @@ function RealmUI.CreateWindow(config)
 		Instance.new("UICorner", RestoreBtn).CornerRadius = UDim.new(0, 7)
 
 		local expanded = false
-		WavesStatsFrame.MouseButton1Click:Connect(function()
-			expanded = not expanded
+		local function setExpanded(state)
+			expanded = state
 			ExpandedContainer.Visible = expanded
-			TweenService:Create(WavesStatsFrame, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-				Size = expanded and UDim2.new(0, 252, 0, 174) or UDim2.new(0, 202, 0, 34),
+			TweenService:Create(WavesCorner, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+				CornerRadius = expanded and UDim.new(0, 12) or UDim.new(1, 0),
 			}):Play()
+			TweenService:Create(WavesStatsFrame, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+				Size = expanded and UDim2.new(0, 256, 0, 174) or UDim2.new(0, 206, 0, 34),
+			}):Play()
+		end
+
+		WavesStatsFrame.MouseButton1Click:Connect(function()
+			setExpanded(not expanded)
 		end)
 
 		RestoreBtn.MouseButton1Click:Connect(function()
-			expanded = false
-			ExpandedContainer.Visible = false
-			TweenService:Create(WavesStatsFrame, TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-				Size = UDim2.new(0, 202, 0, 34),
-			}):Play()
+			setExpanded(false)
 			openWindow()
 		end)
 
@@ -948,26 +945,44 @@ function RealmUI.CreateWindow(config)
 	if pillUIFPSEnabled then
 		StatsFrame = Instance.new("Frame")
 		StatsFrame.Name = "StatsFrame"
-		StatsFrame.Size = UDim2.new(0, 210, 0, 30)
-		StatsFrame.Position = UDim2.new(1, -222, 0, 8)
+		StatsFrame.Size = UDim2.new(0, 234, 0, 32)
+		StatsFrame.Position = UDim2.new(1, -246, 0, 8)
 		StatsFrame.BackgroundColor3 = Theme.Shell
 		StatsFrame.BackgroundTransparency = loadingXUIEnabled and 1 or 0.05
 		StatsFrame.Visible = not loadingXUIEnabled
 		StatsFrame.ZIndex = 50
 		StatsFrame.Parent = ScreenGui
 		Instance.new("UICorner", StatsFrame).CornerRadius = UDim.new(1, 0)
-		attachDualMovingBorders(StatsFrame, Theme, 2.2, borderUpdaters)
+		attachDualMovingBorders(StatsFrame, Theme, 2.2)
+
+		local RightHeadshot = Instance.new("ImageLabel")
+		RightHeadshot.Size = UDim2.new(0, 24, 0, 24)
+		RightHeadshot.Position = UDim2.new(0, 5, 0.5, -12)
+		RightHeadshot.BackgroundColor3 = Theme.SurfaceAlt
+		RightHeadshot.ZIndex = 52
+		RightHeadshot.Parent = StatsFrame
+		Instance.new("UICorner", RightHeadshot).CornerRadius = UDim.new(1, 0)
+		task.spawn(function()
+			pcall(function()
+				RightHeadshot.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", LocalPlayer.UserId)
+			end)
+		end)
 
 		local StatsLayout = Instance.new("UIListLayout")
 		StatsLayout.FillDirection = Enum.FillDirection.Horizontal
-		StatsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+		StatsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
 		StatsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-		StatsLayout.Padding = UDim.new(0, 8)
+		StatsLayout.Padding = UDim.new(0, 4)
 		StatsLayout.Parent = StatsFrame
+
+		local padSpacer = Instance.new("Frame")
+		padSpacer.Size = UDim2.new(0, 28, 1, 0)
+		padSpacer.BackgroundTransparency = 1
+		padSpacer.Parent = StatsFrame
 
 		local function makeBadge(txt)
 			local l = Instance.new("TextLabel")
-			l.Size = UDim2.new(0, 60, 1, 0)
+			l.Size = UDim2.new(0, 62, 1, 0)
 			l.BackgroundTransparency = 1
 			l.Text = txt
 			l.TextColor3 = Theme.Text
@@ -1027,62 +1042,6 @@ function RealmUI.CreateWindow(config)
 		end
 	end
 
-	function window:SetTheme(themeName)
-		Theme = resolveTheme(themeName)
-		Main.BackgroundColor3 = Theme.Shell
-		MainGrad.Color = ColorSequence.new(Theme.GradA, Theme.GradB)
-		Rail.BackgroundColor3 = Theme.Rail
-		Topbar.BackgroundColor3 = Theme.Surface
-		HeaderStrip.BackgroundColor3 = Theme.Rail
-		PagesHolder.BackgroundColor3 = Theme.Rail
-		TitleLabel.TextColor3 = Theme.Text
-		if SubTitleLabel then SubTitleLabel.TextColor3 = Theme.Muted end
-		WindowIcon.ImageColor3 = Theme.IconTint
-		ToggleBtnOuter.BackgroundColor3 = Theme.Shell
-		ToggleBtn.ImageColor3 = Theme.IconTint
-		CloseBtn.BackgroundColor3 = Theme.Surface
-		CloseBtn.TextColor3 = Theme.Text
-		MinBtn.BackgroundColor3 = Theme.Surface
-		MinBtn.TextColor3 = Theme.Text
-		TabContainer.ScrollBarImageColor3 = Theme.AccentSoft
-		if SearchBox then
-			SearchBox.Parent.BackgroundColor3 = Theme.Surface
-			SearchBox.TextColor3 = Theme.Text
-			SearchBox.PlaceholderColor3 = Theme.Muted
-		end
-		if ProfileCard then
-			ProfileCard.BackgroundColor3 = Theme.Surface
-			NameLbl.TextColor3 = Theme.Text
-			HandleLbl.TextColor3 = Theme.Muted
-		end
-		if WavesStatsFrame then
-			WavesStatsFrame.BackgroundColor3 = Theme.Shell
-			ExpandedContainer.BackgroundColor3 = Theme.Rail
-			CenterIcon.ImageColor3 = Theme.IconTint
-			CenterTitle.TextColor3 = Theme.Text
-			PingDot.BackgroundColor3 = Theme.Text
-			if waveBar1 then waveBar1.BackgroundColor3 = Theme.Text end
-			if waveBar2 then waveBar2.BackgroundColor3 = Theme.Text end
-			if waveBar3 then waveBar3.BackgroundColor3 = Theme.Text end
-			if RestoreBtn then
-				RestoreBtn.BackgroundColor3 = Theme.SurfaceAlt
-				RestoreBtn.TextColor3 = Theme.Text
-			end
-		end
-		if StatsFrame then
-			StatsFrame.BackgroundColor3 = Theme.Shell
-			for _, child in ipairs(StatsFrame:GetChildren()) do
-				if child:IsA("TextLabel") then child.TextColor3 = Theme.Text end
-			end
-		end
-		for _, entry in ipairs(borderUpdaters) do
-			entry.apply(Theme)
-		end
-		for _, fn in ipairs(themeListeners) do
-			pcall(fn, Theme)
-		end
-	end
-
 	function window:CreateTab(tabConfig)
 		local tabObj = {}
 		if type(tabConfig) == "string" then tabConfig = { name = tabConfig } end
@@ -1110,9 +1069,8 @@ function RealmUI.CreateWindow(config)
 		GlowLine.Parent = TabBtn
 		Instance.new("UICorner", GlowLine).CornerRadius = UDim.new(1, 0)
 
-		local TIcon = nil
 		if tabIconId ~= "" then
-			TIcon = Instance.new("ImageLabel")
+			local TIcon = Instance.new("ImageLabel")
 			TIcon.Size = UDim2.new(0, 14, 0, 14)
 			TIcon.Position = UDim2.new(0, 12, 0.5, -7)
 			TIcon.BackgroundTransparency = 1
@@ -1176,33 +1134,22 @@ function RealmUI.CreateWindow(config)
 			playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
 			for _, t in ipairs(tabs) do
 				t.Page.Visible = false
-				t.Selected = false
 				TweenService:Create(t.Button, TWEEN_INFO, { BackgroundColor3 = Theme.Surface }):Play()
 				TweenService:Create(t.Label, TWEEN_INFO, { TextColor3 = Theme.Muted }):Play()
 				TweenService:Create(t.Glow, TWEEN_INFO, { BackgroundTransparency = 1 }):Play()
 			end
 			Page.Visible = true
-			tabObj.Selected = true
 			activeTabObject = tabObj
 			TweenService:Create(TabBtn, TWEEN_INFO, { BackgroundColor3 = Theme.SurfaceAlt }):Play()
 			TweenService:Create(TabText, TWEEN_INFO, { TextColor3 = Theme.Text }):Play()
 			TweenService:Create(GlowLine, TWEEN_INFO, { BackgroundTransparency = 0 }):Play()
 		end
 
-		registerTheme(function(t)
-			Page.ScrollBarImageColor3 = t.AccentSoft
-			GlowLine.BackgroundColor3 = t.Text
-			if TIcon then TIcon.ImageColor3 = t.IconTint end
-			TabBtn.BackgroundColor3 = tabObj.Selected and t.SurfaceAlt or t.Surface
-			TabText.TextColor3 = tabObj.Selected and t.Text or t.Muted
-		end)
-
 		TabBtn.MouseButton1Click:Connect(selectTab)
 		tabObj.Button = TabBtn
 		tabObj.Label = TabText
 		tabObj.Page = Page
 		tabObj.Glow = GlowLine
-		tabObj.Selected = false
 		table.insert(tabs, tabObj)
 		if not activeTabObject then selectTab() end
 
@@ -1242,11 +1189,6 @@ function RealmUI.CreateWindow(config)
 				SectionFrame.Size = UDim2.new(1, 0, 0, InnerList.AbsoluteContentSize.Y + 12)
 			end)
 
-			registerTheme(function(t)
-				SectionFrame.BackgroundColor3 = t.Surface
-				SecTitle.TextColor3 = t.Text
-			end)
-
 			function section:CreateToggle(name, desc, default, callback)
 				local state = (default == true)
 				local hasDesc = hasText(desc)
@@ -1269,9 +1211,8 @@ function RealmUI.CreateWindow(config)
 				Label.ZIndex = 7
 				Label.Parent = ToggleItem
 
-				local DescLabel = nil
 				if hasDesc then
-					DescLabel = Instance.new("TextLabel")
+					local DescLabel = Instance.new("TextLabel")
 					DescLabel.Size = UDim2.new(1, -48, 0, 12)
 					DescLabel.Position = UDim2.new(0, 4, 0, 18)
 					DescLabel.BackgroundTransparency = 1
@@ -1301,13 +1242,6 @@ function RealmUI.CreateWindow(config)
 				Circle.Parent = TBtn
 				Instance.new("UICorner", Circle).CornerRadius = UDim.new(1, 0)
 
-				registerTheme(function(t)
-					Label.TextColor3 = t.Text
-					if DescLabel then DescLabel.TextColor3 = t.Muted end
-					TBtn.BackgroundColor3 = state and t.ToggleOn or t.ToggleOff
-					Circle.BackgroundColor3 = state and t.ToggleThumbOn or t.Text
-				end)
-
 				TBtn.MouseButton1Click:Connect(function()
 					playSound("rbxassetid://75698187458888", soundEnabled, 2.0)
 					state = not state
@@ -1334,11 +1268,6 @@ function RealmUI.CreateWindow(config)
 				table.insert(searchableItems, Btn)
 				Btn.Parent = SectionFrame
 				Instance.new("UICorner", Btn).CornerRadius = UDim.new(0, 8)
-
-				registerTheme(function(t)
-					Btn.BackgroundColor3 = t.SurfaceAlt
-					Btn.TextColor3 = t.Text
-				end)
 
 				Btn.MouseButton1Click:Connect(function()
 					playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
@@ -1399,13 +1328,6 @@ function RealmUI.CreateWindow(config)
 				SliderFill.ZIndex = 8
 				SliderFill.Parent = SliderBar
 				Instance.new("UICorner", SliderFill).CornerRadius = UDim.new(1, 0)
-
-				registerTheme(function(t)
-					Label.TextColor3 = t.Text
-					ValLabel.TextColor3 = t.Text
-					SliderBar.BackgroundColor3 = t.ToggleOff
-					SliderFill.BackgroundColor3 = t.Accent
-				end)
 
 				local dragging = false
 				local function updateSlider(input)
