@@ -1,4 +1,4 @@
---// RealmUI Module (Circle Drag+Reopen Fix, Streamer Mode Chat Clear + ID 1 Mugshot + Nametag Hide, Persistent Settings)
+--// RealmUI Module (User ID 1 Mugshot, Overhead Nametag Hide, Local /clear Chat, Circle Drag+Reopen Fix)
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
@@ -7,6 +7,8 @@ local Players = game:GetService("Players")
 local MarketplaceService = game:GetService("MarketplaceService")
 local HttpService = game:GetService("HttpService")
 local Lighting = game:GetService("Lighting")
+local TextChatService = game:GetService("TextChatService")
+local StarterGui = game:GetService("StarterGui")
 
 local LocalPlayer = Players.LocalPlayer
 local TWEEN_INFO = TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
@@ -32,7 +34,7 @@ local LucideIcons = {
 	["arrowleft"] = "rbxassetid://10709767827",
 }
 
-local MUGSHOT_ASSET = "rbxassetid://1"
+local MUGSHOT_ASSET = "rbxthumb://type=AvatarHeadShot&id=1&w=150&h=150"
 
 local Themes = {
 	Default = {
@@ -192,7 +194,7 @@ local function getIconAsset(input)
 	if str:match("^%d+$") then
 		return "rbxassetid://" .. str
 	end
-	if str:match("^rbxassetid://") or str:match("^http") then
+	if str:match("^rbxassetid://") or str:match("^http") or str:match("^rbxthumb://") then
 		return str
 	end
 	local formatted = str:lower():gsub("[^a-z0-9]", "")
@@ -208,15 +210,6 @@ local function getExecutorName()
 			or "Delta"
 	end)
 	return ok and name or "Delta"
-end
-
-local function formatNumber(value)
-	if not value then return "0" end
-	if value >= 1e12 then return string.format("%.1fT", value / 1e12)
-	elseif value >= 1e9 then return string.format("%.1fB", value / 1e9)
-	elseif value >= 1e6 then return string.format("%.1fM", value / 1e6)
-	elseif value >= 1e3 then return string.format("%.1fK", value / 1e3)
-	else return tostring(value) end
 end
 
 local function getProtectedParent(resetExisting)
@@ -635,6 +628,7 @@ function RealmUI.CreateWindow(config)
 	local originalTexts = setmetatable({}, { __mode = "k" })
 	local originalImages = setmetatable({}, { __mode = "k" })
 	local originalNametags = setmetatable({}, { __mode = "k" })
+	local originalDisplayDist = setmetatable({}, { __mode = "k" })
 	local guardedInstances = setmetatable({}, { __mode = "k" })
 	local streamerConns = {}
 	local streamerLoopRunning = false
@@ -652,26 +646,35 @@ function RealmUI.CreateWindow(config)
 
 	local function isAvatarAsset(img)
 		if type(img) ~= "string" or img == "" then return false end
+		if img == MUGSHOT_ASSET then return false end
 		local lower = img:lower()
+		if lower:find("id=1&", 1, true) then return false end
 		return lower:find("avatarheadshot", 1, true) ~= nil
 			or lower:find("type=avatar", 1, true) ~= nil
 			or lower:find("rbxthumb://type=avatar", 1, true) ~= nil
 	end
 
+	-- Local client-only chat clear (equivalent to /clear locally)
 	local function clearChatHistory()
+		pcall(function()
+			StarterGui:SetCore("ChatMakeSystemMessage", { Text = string.rep("\n", 40) })
+		end)
 		for _, root in ipairs({ CoreGui, LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui") }) do
 			if root then
 				for _, d in ipairs(root:GetDescendants()) do
 					local nameLower = d.Name:lower()
 					local pathLower = d:GetFullName():lower()
-					local isChatArea = pathLower:find("chat", 1, true) ~= nil
+					local isChatArea = pathLower:find("experiencechat", 1, true) ~= nil
 						or pathLower:find("textchat", 1, true) ~= nil
+						or pathLower:find("chat.frame", 1, true) ~= nil
 						or nameLower:find("chatmessage", 1, true) ~= nil
 						or nameLower:find("bubblechat", 1, true) ~= nil
 					if isChatArea then
-						if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
-							if originalTexts[d] == nil then originalTexts[d] = d.Text end
-							d.Text = ""
+						if d:IsA("TextLabel") or d:IsA("TextButton") then
+							if nameLower:find("message", 1, true) or nameLower:find("body", 1, true) or nameLower:find("text", 1, true) then
+								if originalTexts[d] == nil then originalTexts[d] = d.Text end
+								d.Text = ""
+							end
 						elseif d:IsA("Frame") and (nameLower:find("message", 1, true) or nameLower:find("bubble", 1, true)) then
 							d.Visible = false
 						end
@@ -681,8 +684,45 @@ function RealmUI.CreateWindow(config)
 		end
 	end
 
+	if LocalPlayer then
+		LocalPlayer.Chatted:Connect(function(msg)
+			if type(msg) == "string" and msg:lower():match("^%s*/clear%s*$") then
+				task.defer(clearChatHistory)
+			end
+		end)
+	end
+	pcall(function()
+		local cmd = TextChatService:FindFirstChild("SR_ClearCommand")
+		if not cmd then
+			cmd = Instance.new("TextChatCommand")
+			cmd.Name = "SR_ClearCommand"
+			cmd.PrimaryAlias = "/clear"
+			cmd.Parent = TextChatService
+			cmd.Triggered:Connect(function()
+				task.defer(clearChatHistory)
+			end)
+		end
+	end)
+
+	local function maskHumanoidNametag(hum)
+		if not streamerModeEnabled or not hum or not hum.Parent then return end
+		if not hum:IsA("Humanoid") then return end
+		if Players:GetPlayerFromCharacter(hum.Parent) then
+			if originalDisplayDist[hum] == nil then
+				originalDisplayDist[hum] = hum.DisplayDistanceType
+			end
+			if hum.DisplayDistanceType ~= Enum.HumanoidDisplayDistanceType.None then
+				hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+			end
+		end
+	end
+
 	local function maskNametagInstance(inst)
 		if not streamerModeEnabled or not inst or not inst.Parent then return end
+		if inst:IsA("Humanoid") then
+			maskHumanoidNametag(inst)
+			return
+		end
 		if inst:IsA("BillboardGui") or inst:IsA("SurfaceGui") then
 			local adornee = inst.Adornee
 			local ancestorModel = inst:FindFirstAncestorOfClass("Model")
@@ -765,6 +805,10 @@ function RealmUI.CreateWindow(config)
 			table.insert(streamerConns, inst:GetPropertyChangedSignal("Image"):Connect(function()
 				if streamerModeEnabled then pcall(maskImageInstance, inst) end
 			end))
+		elseif inst:IsA("Humanoid") then
+			table.insert(streamerConns, inst:GetPropertyChangedSignal("DisplayDistanceType"):Connect(function()
+				if streamerModeEnabled then pcall(maskHumanoidNametag, inst) end
+			end))
 		elseif inst:IsA("BillboardGui") or inst:IsA("SurfaceGui") then
 			table.insert(streamerConns, inst:GetPropertyChangedSignal("Enabled"):Connect(function()
 				if streamerModeEnabled then pcall(maskNametagInstance, inst) end
@@ -796,11 +840,18 @@ function RealmUI.CreateWindow(config)
 				streamerLoopRunning = true
 				task.spawn(function()
 					while streamerModeEnabled do
+						for _, plr in ipairs(Players:GetPlayers()) do
+							local char = plr.Character
+							if char then
+								local hum = char:FindFirstChildOfClass("Humanoid")
+								if hum then pcall(maskHumanoidNametag, hum) end
+							end
+						end
 						for _, root in ipairs({ CoreGui, LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui"), workspace }) do
 							if root then
 								for _, d in ipairs(root:GetDescendants()) do
 									if not streamerModeEnabled then break end
-									if d:IsA("BillboardGui") or d:IsA("SurfaceGui") then
+									if d:IsA("Humanoid") or d:IsA("BillboardGui") or d:IsA("SurfaceGui") then
 										pcall(maskNametagInstance, d)
 									elseif d:IsA("TextLabel") or d:IsA("TextButton") then
 										pcall(maskTextInstance, d)
@@ -825,9 +876,13 @@ function RealmUI.CreateWindow(config)
 			for inst, orig in pairs(originalNametags) do
 				pcall(function() if inst and inst.Parent then inst.Enabled = orig end end)
 			end
+			for hum, orig in pairs(originalDisplayDist) do
+				pcall(function() if hum and hum.Parent then hum.DisplayDistanceType = orig end end)
+			end
 			table.clear(originalTexts)
 			table.clear(originalImages)
 			table.clear(originalNametags)
+			table.clear(originalDisplayDist)
 		end
 
 		if onStreamerStateChanged then pcall(onStreamerStateChanged, enabled) end
@@ -1333,7 +1388,7 @@ function RealmUI.CreateWindow(config)
 		AvatarImg.Size = UDim2.new(0, 30, 0, 30)
 		AvatarImg.Position = UDim2.new(0, 8, 0.5, -15)
 		AvatarImg.BackgroundColor3 = Theme.SurfaceAlt
-		AvatarImg.ImageColor3 = Theme.IconTint
+		AvatarImg.ImageColor3 = Color3.fromRGB(255, 255, 255)
 		AvatarImg.ZIndex = 7
 		AvatarImg.Parent = ProfileCard
 		Instance.new("UICorner", AvatarImg).CornerRadius = UDim.new(1, 0)
@@ -1631,7 +1686,7 @@ function RealmUI.CreateWindow(config)
 		end
 	end)
 
-	local setStreamerToggleUI = makeSettingsToggle(158, "Streamer Mode", "Clear chat, hide names/tags & mugshot ID 1", streamerModeEnabled, function(val)
+	local setStreamerToggleUI = makeSettingsToggle(158, "Streamer Mode", "Clear chat, hide tags, ID 1 mugshot", streamerModeEnabled, function(val)
 		setStreamerMode(val)
 		persistSettings()
 	end)
@@ -1893,7 +1948,7 @@ function RealmUI.CreateWindow(config)
 		RightHeadshot.Size = UDim2.new(0, 24, 0, 24)
 		RightHeadshot.Position = UDim2.new(0, 5, 0.5, -12)
 		RightHeadshot.BackgroundColor3 = Theme.SurfaceAlt
-		RightHeadshot.ImageColor3 = Theme.IconTint
+		RightHeadshot.ImageColor3 = Color3.fromRGB(255, 255, 255)
 		RightHeadshot.ZIndex = 52
 		RightHeadshot.Parent = StatsFrame
 		Instance.new("UICorner", RightHeadshot).CornerRadius = UDim.new(1, 0)
