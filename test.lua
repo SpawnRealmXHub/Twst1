@@ -1,7 +1,6 @@
---// RealmUI Module (No Self-Chat Wipe, BubbleChat Preserved, Real /clear History Wipe, Instant Join Mask, Zero-Teleport Drag, Studio Icon)
+--// RealmUI Module (Button-Safe Drag, No Upward Teleport, No Self-Chat Wipe, BubbleChat Preserved, /clear Wipe, Studio Icon)
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
-local GuiService = game:GetService("GuiService")
 local CoreGui = game:GetService("CoreGui")
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
@@ -236,46 +235,50 @@ local function playSound(soundId, enabled, volume)
 	end)
 end
 
--- Inset-safe screen-hit drag: locks position to Offset once on grab to avoid upward teleporting
-local function attachDrag(object, onTap, extraHandles)
+-- Delta-only drag with ignoreHandles so buttons (Minimize/Close/Settings) never trigger movement
+local function attachDrag(targetObject, handles, ignoreHandles, onTap)
 	local dragging = false
 	local moved = false
 	local activeInput = nil
 	local dragStart = Vector2.zero
-	local startPosOffset = Vector2.zero
+	local startPos = Vector2.zero
 	local activeTween = nil
 
-	local function getTopInset()
-		local insetA = GuiService:GetGuiInset()
-		local parentGui = object and object:FindFirstAncestorOfClass("ScreenGui")
-		if parentGui and parentGui.IgnoreGuiInset then
-			return Vector2.zero
+	local function insideGui(gui, pos2D)
+		if not gui or not gui.Parent then return false end
+		if gui:IsA("GuiObject") and not gui.Visible then return false end
+		local ap = gui.AbsolutePosition
+		local as = gui.AbsoluteSize
+		return pos2D.X >= ap.X and pos2D.X <= ap.X + as.X
+			and pos2D.Y >= ap.Y and pos2D.Y <= ap.Y + as.Y
+	end
+
+	local function isIgnored(pos2D)
+		if type(ignoreHandles) ~= "table" then return false end
+		for _, g in ipairs(ignoreHandles) do
+			if insideGui(g, pos2D) then return true end
 		end
-		return insetA
+		return false
 	end
 
 	local function pointInside(pos2D)
-		if not object or not object.Parent or not object.Visible then return false end
-		local inset = getTopInset()
-		local px = pos2D.X + inset.X
-		local py = pos2D.Y + inset.Y
-		local targets = { object }
-		if type(extraHandles) == "table" then
-			for _, h in ipairs(extraHandles) do
-				if h then table.insert(targets, h) end
+		if not targetObject or not targetObject.Parent or not targetObject.Visible then return false end
+		if isIgnored(pos2D) then return false end
+		if type(handles) == "table" and #handles > 0 then
+			for _, h in ipairs(handles) do
+				if insideGui(h, pos2D) then return true end
 			end
+			return false
 		end
-		for _, t in ipairs(targets) do
-			if t and t.Parent then
-				local ap = t.AbsolutePosition
-				local as = t.AbsoluteSize
-				if px >= ap.X and px <= ap.X + as.X
-					and py >= ap.Y and py <= ap.Y + as.Y then
-					return true
-				end
-			end
-		end
-		return false
+		return insideGui(targetObject, pos2D)
+	end
+
+	local function getCurrentOffsetPos()
+		local parent = targetObject.Parent
+		local pw = (parent and parent:IsA("GuiObject")) and parent.AbsoluteSize.X or workspace.CurrentCamera.ViewportSize.X
+		local ph = (parent and parent:IsA("GuiObject")) and parent.AbsoluteSize.Y or workspace.CurrentCamera.ViewportSize.Y
+		local pos = targetObject.Position
+		return Vector2.new(pos.X.Scale * pw + pos.X.Offset, pos.Y.Scale * ph + pos.Y.Offset)
 	end
 
 	UserInputService.InputBegan:Connect(function(input)
@@ -290,16 +293,7 @@ local function attachDrag(object, onTap, extraHandles)
 		dragging = true
 		moved = false
 		dragStart = pos2D
-
-		local ap = object.AbsolutePosition
-		local anchor = object.AnchorPoint
-		local size = object.AbsoluteSize
-		startPosOffset = Vector2.new(
-			ap.X + size.X * anchor.X,
-			ap.Y + size.Y * anchor.Y
-		)
-		object.Position = UDim2.fromOffset(startPosOffset.X, startPosOffset.Y)
-
+		startPos = getCurrentOffsetPos()
 		if activeTween then activeTween:Cancel() end
 	end)
 
@@ -311,7 +305,7 @@ local function attachDrag(object, onTap, extraHandles)
 		local pos2D = Vector2.new(input.Position.X, input.Position.Y)
 		local delta = pos2D - dragStart
 		if delta.Magnitude > 6 then moved = true end
-		object.Position = UDim2.fromOffset(startPosOffset.X + delta.X, startPosOffset.Y + delta.Y)
+		targetObject.Position = UDim2.fromOffset(startPos.X + delta.X, startPos.Y + delta.Y)
 	end)
 
 	UserInputService.InputEnded:Connect(function(input)
@@ -329,20 +323,16 @@ local function attachDrag(object, onTap, extraHandles)
 		activeInput = nil
 		moved = false
 		if activeTween then activeTween:Cancel() end
-		if not object or not object.Parent then return end
+		if not targetObject or not targetObject.Parent then return end
 		if animate then
-			activeTween = TweenService:Create(object, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+			activeTween = TweenService:Create(targetObject, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
 				Position = newPos,
 			})
 			activeTween:Play()
 		else
-			object.Position = newPos
+			targetObject.Position = newPos
 		end
 	end
-end
-
-local function makeDraggable(handle, object)
-	return attachDrag(object, nil, { handle })
 end
 
 local function attachDualMovingBorders(target, theme, thickness)
@@ -655,7 +645,6 @@ function RealmUI.CreateWindow(config)
 	local MAX_WINDOW_TAGS = 3
 	local MAX_TAB_TAGS = 2
 
-	-- Persistent Settings state
 	local focusedBlurEnabled = (savedCfg.FocusedBlur ~= false)
 	local blurStrength = math.clamp(tonumber(savedCfg.BlurSize) or 26, 8, 56)
 	local themeSoundsEnabled = (savedCfg.ThemeSounds ~= false)
@@ -723,7 +712,6 @@ function RealmUI.CreateWindow(config)
 		return masked
 	end
 
-	-- True local /clear: wipes chat history rows only (never touches BubbleChat)
 	local function clearChatHistory()
 		if clearingChatNow then return end
 		clearingChatNow = true
@@ -978,7 +966,6 @@ function RealmUI.CreateWindow(config)
 		if onStreamerStateChanged then pcall(onStreamerStateChanged, enabled) end
 	end
 
-	-- Focused Blur
 	local blurEffect = Lighting:FindFirstChild("SR_FocusedBlur")
 	if not blurEffect then
 		blurEffect = Instance.new("BlurEffect")
@@ -998,7 +985,6 @@ function RealmUI.CreateWindow(config)
 		end
 	end
 
-	-- Theme background audio
 	local themeSound = nil
 	local soundTween = nil
 	local soundFadeToken = 0
@@ -1091,7 +1077,6 @@ function RealmUI.CreateWindow(config)
 	attachDualMovingBorders(Main, Theme, 2.5)
 	attachThemeDecor(Main, Theme, 2)
 
-	-- Circle button: draggable + tap to reopen, Roblox Studio icon
 	local ToggleBtnOuter = Instance.new("Frame")
 	ToggleBtnOuter.Name = "ToggleBtnOuter"
 	ToggleBtnOuter.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -1138,7 +1123,7 @@ function RealmUI.CreateWindow(config)
 		setThemeSoundActive(true, false)
 	end
 
-	local setTogglePos = attachDrag(ToggleBtnOuter, openWindow, { ToggleIcon })
+	local setTogglePos = attachDrag(ToggleBtnOuter, { ToggleBtnOuter, ToggleIcon }, nil, openWindow)
 	table.insert(positionResetters, function(animate)
 		setTogglePos(UDim2.new(0.5, 0, 0.5, 0), animate)
 	end)
@@ -1255,7 +1240,6 @@ function RealmUI.CreateWindow(config)
 		task.defer(finishStartup)
 	end
 
-	--// Left Rail
 	local Rail = Instance.new("Frame")
 	Rail.Name = "Rail"
 	Rail.Size = UDim2.new(0, 152, 1, -16)
@@ -1314,12 +1298,6 @@ function RealmUI.CreateWindow(config)
 		SubTitleLabel.Parent = Topbar
 	end
 
-	setMainPos = makeDraggable(Topbar, Main)
-	table.insert(positionResetters, function(animate)
-		setMainPos(UDim2.new(0.5, 0, 0.5, 0), animate)
-	end)
-
-	--// Right Header Strip
 	local HeaderStrip = Instance.new("Frame")
 	HeaderStrip.Size = UDim2.new(1, -174, 0, 40)
 	HeaderStrip.Position = UDim2.new(0, 166, 0, 8)
@@ -1329,7 +1307,6 @@ function RealmUI.CreateWindow(config)
 	HeaderStrip.ZIndex = 4
 	HeaderStrip.Parent = Main
 	Instance.new("UICorner", HeaderStrip).CornerRadius = UDim.new(0, 11)
-	makeDraggable(HeaderStrip, Main)
 
 	local WindowTagsContainer = Instance.new("ScrollingFrame")
 	WindowTagsContainer.Size = UDim2.new(1, -118, 1, 0)
@@ -1341,7 +1318,6 @@ function RealmUI.CreateWindow(config)
 	WindowTagsContainer.Active = true
 	WindowTagsContainer.ZIndex = 6
 	WindowTagsContainer.Parent = HeaderStrip
-	makeDraggable(WindowTagsContainer, Main)
 
 	local WindowTagsLayout = Instance.new("UIListLayout")
 	WindowTagsLayout.FillDirection = Enum.FillDirection.Horizontal
@@ -1370,12 +1346,6 @@ function RealmUI.CreateWindow(config)
 	CloseBtn.Parent = HeaderStrip
 	Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 7)
 
-	CloseBtn.MouseButton1Click:Connect(function()
-		playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
-		setFocusedBlur(false, true)
-		pcall(function() getProtectedParent(false):Destroy() end)
-	end)
-
 	local MinBtn = Instance.new("TextButton")
 	MinBtn.Size = UDim2.new(0, 24, 0, 24)
 	MinBtn.Position = UDim2.new(1, -58, 0.5, -12)
@@ -1399,7 +1369,21 @@ function RealmUI.CreateWindow(config)
 	SettingsBtn.Parent = HeaderStrip
 	Instance.new("UICorner", SettingsBtn).CornerRadius = UDim.new(0, 6)
 
+	setMainPos = attachDrag(Main, { Topbar, HeaderStrip }, { CloseBtn, MinBtn, SettingsBtn }, nil)
+	table.insert(positionResetters, function(animate)
+		setMainPos(UDim2.new(0.5, 0, 0.5, 0), animate)
+	end)
+
+	CloseBtn.MouseButton1Click:Connect(function()
+		playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
+		setFocusedBlur(false, true)
+		pcall(function() getProtectedParent(false):Destroy() end)
+	end)
+
+	local minimizing = false
 	MinBtn.MouseButton1Click:Connect(function()
+		if minimizing then return end
+		minimizing = true
 		playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
 		setFocusedBlur(false, false)
 		setThemeSoundActive(false, false)
@@ -1411,6 +1395,7 @@ function RealmUI.CreateWindow(config)
 		tw.Completed:Wait()
 		Main.Visible = false
 		ToggleBtnOuter.Visible = true
+		minimizing = false
 	end)
 
 	local railTop = (subText and 58 or 48)
@@ -1531,7 +1516,6 @@ function RealmUI.CreateWindow(config)
 		end)
 	end
 
-	--// Pages Holder + In-Window Persistent Settings View
 	local PagesHolder = Instance.new("Frame")
 	PagesHolder.Size = UDim2.new(1, -174, 1, -64)
 	PagesHolder.Position = UDim2.new(0, 166, 0, 54)
@@ -1841,7 +1825,6 @@ function RealmUI.CreateWindow(config)
 		toggleSettingsView(false)
 	end)
 
-	--// Top Pills
 	local OnlineCardLbl, FpsCardLbl, PingCardLbl, PlrCardLbl = nil, nil, nil, nil
 	local waveBar1, waveBar2, waveBar3 = nil, nil, nil
 	local PingLabel, FpsLabel, PlayersLabel = nil, nil, nil
@@ -2008,7 +1991,7 @@ function RealmUI.CreateWindow(config)
 			}):Play()
 		end
 
-		local setWavesPos = attachDrag(WavesStatsFrame, function()
+		local setWavesPos = attachDrag(WavesStatsFrame, { WavesStatsFrame }, { RestoreBtn }, function()
 			setExpanded(not expanded)
 		end)
 		RestoreBtn.MouseButton1Click:Connect(function()
@@ -2087,7 +2070,7 @@ function RealmUI.CreateWindow(config)
 		PingLabel = makeBadge("0 MS")
 		FpsLabel = makeBadge("60 FPS")
 		PlayersLabel = makeBadge("1 PLR")
-		local setStatsPos = attachDrag(StatsFrame, nil)
+		local setStatsPos = attachDrag(StatsFrame, { StatsFrame }, nil, nil)
 		table.insert(positionResetters, function(animate) setStatsPos(UDim2.new(1, -248, 0, 8), animate) end)
 	end
 
