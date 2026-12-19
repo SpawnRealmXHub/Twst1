@@ -1,4 +1,4 @@
---// RealmUI Module (ConfigurationSaving, Theme-Aware X Warn Modal, Custom Dialog API up to 4 Buttons, Button-Safe Drag, Studio Icon)
+--// RealmUI Module (Inline WarnUI on Interactables, ConfigurationSaving, Theme-Aware X Warn Modal, Button-Safe Drag, Studio Icon)
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
@@ -653,8 +653,8 @@ local function escapePattern(s)
 	return tostring(s):gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1")
 end
 
--- Reusable Dialog / Warn Popup (supports up to 4 buttons, custom theme/colors, Lucide or image icon)
-local function createDialogPopup(parentGui, theme, soundEnabled, opts)
+-- Core WarnUI Modal (max 4 buttons, custom colors, Lucide or image icon)
+local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	opts = type(opts) == "table" and opts or {}
 
 	local bgColor = opts.BackgroundColor or opts.Color or theme.Shell
@@ -674,7 +674,7 @@ local function createDialogPopup(parentGui, theme, soundEnabled, opts)
 	local buttonCount = math.clamp(#buttons, 1, 4)
 
 	local backdrop = Instance.new("TextButton")
-	backdrop.Name = "SR_DialogBackdrop"
+	backdrop.Name = "SR_WarnBackdrop"
 	backdrop.Size = UDim2.new(1, 0, 1, 0)
 	backdrop.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
 	backdrop.BackgroundTransparency = 0.55
@@ -684,7 +684,7 @@ local function createDialogPopup(parentGui, theme, soundEnabled, opts)
 	backdrop.Parent = parentGui
 
 	local card = Instance.new("Frame")
-	card.Name = "SR_DialogCard"
+	card.Name = "SR_WarnCard"
 	card.AnchorPoint = Vector2.new(0.5, 0.5)
 	card.Position = UDim2.new(0.5, 0, 0.5, 0)
 	card.Size = UDim2.new(0, 0, 0, 0)
@@ -779,7 +779,7 @@ local function createDialogPopup(parentGui, theme, soundEnabled, opts)
 	btnLayout.Parent = btnHolder
 
 	local closed = false
-	local function closeDialog()
+	local function closeModal()
 		if closed then return end
 		closed = true
 		local tw = TweenService:Create(card, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
@@ -813,7 +813,7 @@ local function createDialogPopup(parentGui, theme, soundEnabled, opts)
 			playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
 			local shouldClose = (bCfg.CloseOnClick ~= false)
 			if bCfg.Callback then pcall(bCfg.Callback) end
-			if shouldClose then closeDialog() end
+			if shouldClose then closeModal() end
 		end)
 	end
 
@@ -822,9 +822,45 @@ local function createDialogPopup(parentGui, theme, soundEnabled, opts)
 	}):Play()
 
 	return {
-		Close = closeDialog,
+		Close = closeModal,
 		Instance = backdrop,
 	}
+end
+
+local function runWithWarnUI(parentGui, theme, soundEnabled, opts, onConfirm, onCancel)
+	if type(opts) ~= "table" then
+		if onConfirm then pcall(onConfirm) end
+		return
+	end
+
+	local rawButtons = type(opts.Buttons) == "table" and opts.Buttons or {}
+	local normalized = {}
+	local count = math.clamp(#rawButtons, 1, 4)
+	for i = 1, count do
+		local b = type(rawButtons[i]) == "table" and rawButtons[i] or {}
+		local isConfirm = b.Confirm
+		if isConfirm == nil then
+			isConfirm = (i == count and count > 1)
+		end
+		table.insert(normalized, {
+			Text = b.Text or b.Title or (isConfirm and "Confirm" or "Cancel"),
+			Color = b.Color or b.BackgroundColor,
+			TextColor = b.TextColor,
+			CloseOnClick = b.CloseOnClick,
+			Callback = function()
+				if b.Callback then pcall(b.Callback) end
+				if isConfirm then
+					if onConfirm then pcall(onConfirm) end
+				else
+					if onCancel then pcall(onCancel) end
+				end
+			end,
+		})
+	end
+
+	local modalOpts = table.clone(opts)
+	modalOpts.Buttons = normalized
+	return createWarnModal(parentGui, theme, soundEnabled, modalOpts)
 end
 
 function RealmUI.CreateWindow(config)
@@ -833,19 +869,6 @@ function RealmUI.CreateWindow(config)
 	local savedCfg = loadSavedSettings()
 
 	local windowConfigSaving = (config.ConfigurationSaving == true)
-	local elementConfigStore = windowConfigSaving and loadElementConfigStore() or {}
-
-	local function readSavedElement(key, fallback)
-		if not windowConfigSaving then return fallback end
-		if elementConfigStore[key] ~= nil then return elementConfigStore[key] end
-		return fallback
-	end
-
-	local function writeSavedElement(key, value)
-		if not windowConfigSaving then return end
-		elementConfigStore[key] = value
-		saveElementConfigStore(elementConfigStore)
-	end
 
 	local hasTitle = hasText(config.name or config.Name)
 	local titleText = hasTitle and tostring(config.name or config.Name) or "REALM UI"
@@ -1285,10 +1308,6 @@ function RealmUI.CreateWindow(config)
 		end)
 	end)
 
-	function window:Dialog(opts)
-		return createDialogPopup(ScreenGui, Theme, soundEnabled, opts)
-	end
-
 	local targetWidth = 560
 	local targetHeight = 280
 
@@ -1609,14 +1628,14 @@ function RealmUI.CreateWindow(config)
 		setMainPos(UDim2.new(0.5, 0, 0.5, 0), animate)
 	end)
 
-	-- Theme-aware X close confirmation dialog
+	-- Theme-aware X close confirmation modal
 	CloseBtn.MouseButton1Click:Connect(function()
 		playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
 		local desc = windowConfigSaving
 			and ("Are you sure you want to close " .. titleText .. "? The UI will close and your saved configuration will be kept.")
 			or ("Are you sure you want to unload " .. titleText .. "? All active features, keybinds, and visual interfaces will be permanently destroyed.")
 
-		createDialogPopup(ScreenGui, Theme, soundEnabled, {
+		createWarnModal(ScreenGui, Theme, soundEnabled, {
 			Title = "Unload " .. titleText .. "?",
 			Subtitle = "ACTION CONFIRMATION",
 			Description = desc,
@@ -2555,7 +2574,6 @@ function RealmUI.CreateWindow(config)
 
 			local function isItemSavingEnabled(itemCfg)
 				if windowConfigSaving then
-					-- Ignored if duplicated on the item; window-level saving stays active
 					return true
 				end
 				return type(itemCfg) == "table" and itemCfg.ConfigurationSaving == true
@@ -2631,18 +2649,28 @@ function RealmUI.CreateWindow(config)
 
 				TBtn.MouseButton1Click:Connect(function()
 					playSound("rbxassetid://75698187458888", soundEnabled, 2.0)
-					state = not state
-					TweenService:Create(Circle, TWEEN_INFO, {
-						Position = state and UDim2.new(1, -15, 0.5, -6) or UDim2.new(0, 3, 0.5, -6),
-						BackgroundColor3 = state and Theme.ToggleThumbOn or Theme.Text,
-					}):Play()
-					TweenService:Create(TBtn, TWEEN_INFO, { BackgroundColor3 = state and Theme.ToggleOn or Theme.ToggleOff }):Play()
-					if saveThis then
-						local store = loadElementConfigStore()
-						store[key] = state
-						saveElementConfigStore(store)
+					local nextState = not state
+					local function applyToggle()
+						state = nextState
+						TweenService:Create(Circle, TWEEN_INFO, {
+							Position = state and UDim2.new(1, -15, 0.5, -6) or UDim2.new(0, 3, 0.5, -6),
+							BackgroundColor3 = state and Theme.ToggleThumbOn or Theme.Text,
+						}):Play()
+						TweenService:Create(TBtn, TWEEN_INFO, { BackgroundColor3 = state and Theme.ToggleOn or Theme.ToggleOff }):Play()
+						if saveThis then
+							local store = loadElementConfigStore()
+							store[key] = state
+							saveElementConfigStore(store)
+						end
+						if callback then pcall(callback, state) end
 					end
-					if callback then pcall(callback, state) end
+
+					local warnCfg = type(itemConfig) == "table" and itemConfig.WarnUI or nil
+					if warnCfg then
+						runWithWarnUI(ScreenGui, Theme, soundEnabled, warnCfg, applyToggle, nil)
+					else
+						applyToggle()
+					end
 				end)
 			end
 
@@ -2677,13 +2705,22 @@ function RealmUI.CreateWindow(config)
 
 				Btn.MouseButton1Click:Connect(function()
 					playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
-					if saveThis then
-						local store = loadElementConfigStore()
-						store[key] = true
-						saveElementConfigStore(store)
-						Btn.Text = "  " .. tostring(name or "Button") .. "  [Saved]"
+					local function executeBtn()
+						if saveThis then
+							local store = loadElementConfigStore()
+							store[key] = true
+							saveElementConfigStore(store)
+							Btn.Text = "  " .. tostring(name or "Button") .. "  [Saved]"
+						end
+						if callback then pcall(callback) end
 					end
-					if callback then pcall(callback) end
+
+					local warnCfg = type(itemConfig) == "table" and itemConfig.WarnUI or nil
+					if warnCfg then
+						runWithWarnUI(ScreenGui, Theme, soundEnabled, warnCfg, executeBtn, nil)
+					else
+						executeBtn()
+					end
 				end)
 			end
 
@@ -2757,11 +2794,10 @@ function RealmUI.CreateWindow(config)
 					task.defer(function() pcall(callback, value) end)
 				end
 
-				local dragging = false
-				local function updateSlider(input)
-					local pos = math.clamp((input.Position.X - SliderBar.AbsolutePosition.X) / math.max(1, SliderBar.AbsoluteSize.X), 0, 1)
-					value = math.floor(min + (max - min) * pos)
-					SliderFill.Size = UDim2.new(pos, 0, 1, 0)
+				local function commitSliderValue(newVal)
+					value = newVal
+					local pct = (value - min) / span
+					SliderFill.Size = UDim2.new(pct, 0, 1, 0)
 					ValLabel.Text = tostring(value)
 					if saveThis then
 						local store = loadElementConfigStore()
@@ -2771,20 +2807,47 @@ function RealmUI.CreateWindow(config)
 					if callback then pcall(callback, value) end
 				end
 
+				local dragging = false
+				local lastInput = nil
+				local function updateSlider(input, finalize)
+					if not input then return end
+					local pos = math.clamp((input.Position.X - SliderBar.AbsolutePosition.X) / math.max(1, SliderBar.AbsoluteSize.X), 0, 1)
+					local candidate = math.floor(min + (max - min) * pos)
+					local warnCfg = type(itemConfig) == "table" and itemConfig.WarnUI or nil
+					if warnCfg and finalize and candidate ~= value then
+						runWithWarnUI(ScreenGui, Theme, soundEnabled, warnCfg, function()
+							commitSliderValue(candidate)
+						end, function()
+							local curPct = (value - min) / span
+							SliderFill.Size = UDim2.new(curPct, 0, 1, 0)
+							ValLabel.Text = tostring(value)
+						end)
+					elseif not warnCfg then
+						commitSliderValue(candidate)
+					else
+						SliderFill.Size = UDim2.new(pos, 0, 1, 0)
+						ValLabel.Text = tostring(candidate)
+					end
+				end
+
 				SliderBar.InputBegan:Connect(function(input)
 					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 						dragging = true
-						updateSlider(input)
+						lastInput = input
+						updateSlider(input, false)
 					end
 				end)
 				UserInputService.InputEnded:Connect(function(input)
-					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+					if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
 						dragging = false
+						updateSlider(lastInput or input, true)
+						lastInput = nil
 					end
 				end)
 				UserInputService.InputChanged:Connect(function(input)
 					if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-						updateSlider(input)
+						lastInput = input
+						updateSlider(input, false)
 					end
 				end)
 			end
