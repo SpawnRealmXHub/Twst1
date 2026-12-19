@@ -1,4 +1,4 @@
---// RealmUI Module (Window-Only Theme + Silent FPS Radar + 10x Christmas Theme + Smooth Drag)
+--// RealmUI Module (Window-Only Theme + Silent FPS Radar + 10x Christmas Theme + Fixed Borders & Pills)
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
@@ -76,11 +76,11 @@ local Themes = {
 
 local function getFpsRadarColor(fps)
 	if fps >= 50 then
-		return Color3.fromRGB(46, 224, 122) -- Green
+		return Color3.fromRGB(46, 224, 122)
 	elseif fps >= 30 then
-		return Color3.fromRGB(250, 204, 21) -- Yellow
+		return Color3.fromRGB(250, 204, 21)
 	else
-		return Color3.fromRGB(239, 68, 68) -- Red
+		return Color3.fromRGB(239, 68, 68)
 	end
 end
 
@@ -212,8 +212,12 @@ local function makeDraggable(handle, object)
 		end
 	end)
 
-	RunService.RenderStepped:Connect(function(dt)
-		if not object or not object.Parent then return end
+	local conn
+	conn = RunService.RenderStepped:Connect(function(dt)
+		if not object or not object.Parent then
+			if conn then conn:Disconnect() end
+			return
+		end
 		if dragging or (object.Position - goalPos).Magnitude > 0.5 then
 			local alpha = math.clamp(dt * 18, 0, 1)
 			local cur = object.Position
@@ -232,7 +236,10 @@ local function makeDraggable(handle, object)
 	end
 end
 
+-- Safe RenderStepped dual border rotation (avoids task.spawn tween errors)
 local function attachDualMovingBorders(target, theme, thickness)
+	if not target then return end
+
 	local strokeA = Instance.new("UIStroke")
 	strokeA.Thickness = thickness or 2.4
 	strokeA.Color = Color3.fromRGB(255, 255, 255)
@@ -277,15 +284,17 @@ local function attachDualMovingBorders(target, theme, thickness)
 	})
 	gradB.Parent = strokeB
 
-	task.spawn(function()
-		local rotA, rotB = 0, 180
-		while strokeA and strokeA.Parent and gradA and gradA.Parent do
-			rotA += 360
-			rotB -= 360
-			TweenService:Create(gradA, TweenInfo.new(2.6, Enum.EasingStyle.Linear), { Rotation = rotA }):Play()
-			TweenService:Create(gradB, TweenInfo.new(3.2, Enum.EasingStyle.Linear), { Rotation = rotB }):Play()
-			task.wait(2.6)
+	local rotA, rotB = 0, 180
+	local conn
+	conn = RunService.RenderStepped:Connect(function(dt)
+		if not target or not target.Parent or not gradA.Parent or not gradB.Parent then
+			if conn then conn:Disconnect() end
+			return
 		end
+		rotA = (rotA + dt * 128) % 360
+		rotB = (rotB - dt * 105) % 360
+		gradA.Rotation = rotA
+		gradB.Rotation = rotB
 	end)
 
 	return strokeA, strokeB
@@ -596,10 +605,13 @@ function RealmUI.CreateWindow(config)
 	HeaderStrip.Parent = Main
 	Instance.new("UICorner", HeaderStrip).CornerRadius = UDim.new(0, 11)
 
-	local WindowTagsContainer = Instance.new("Frame")
+	local WindowTagsContainer = Instance.new("ScrollingFrame")
 	WindowTagsContainer.Size = UDim2.new(1, -72, 1, 0)
-	WindowTagsContainer.Position = UDim2.new(0, 10, 0, 0)
+	WindowTagsContainer.Position = UDim2.new(0, 8, 0, 0)
 	WindowTagsContainer.BackgroundTransparency = 1
+	WindowTagsContainer.ScrollBarThickness = 0
+	WindowTagsContainer.CanvasSize = UDim2.new(0, 0, 0, 0)
+	WindowTagsContainer.AutomaticCanvasSize = Enum.AutomaticSize.X
 	WindowTagsContainer.ZIndex = 6
 	WindowTagsContainer.Parent = HeaderStrip
 
@@ -609,56 +621,87 @@ function RealmUI.CreateWindow(config)
 	WindowTagsLayout.Padding = UDim.new(0, 6)
 	WindowTagsLayout.Parent = WindowTagsContainer
 
+	-- Small customizable pill tag with rename & color helpers
 	function window:Tag(tagConfig)
-		if type(tagConfig) ~= "table" then return end
-		local tText = hasText(tagConfig.Title or tagConfig.title) and tostring(tagConfig.Title or tagConfig.title) or nil
-		if not tText then return end
+		if type(tagConfig) == "string" then
+			tagConfig = { Title = tagConfig }
+		end
+		if type(tagConfig) ~= "table" then return nil end
+
+		local tText = hasText(tagConfig.Title or tagConfig.title or tagConfig.Text or tagConfig.text)
+			and tostring(tagConfig.Title or tagConfig.title or tagConfig.Text or tagConfig.text) or nil
+		if not tText then return nil end
+
 		local tIcon = getIconAsset(tagConfig.Icon or tagConfig.icon)
+		local tBgColor = tagConfig.Color or tagConfig.color or tagConfig.BackgroundColor or tagConfig.backgroundColor or Theme.SurfaceAlt
 		local tTextColor = tagConfig.TextColor or tagConfig.textColor or Theme.Text
-		local tBgColor = tagConfig.BackgroundColor or tagConfig.backgroundColor or Theme.SurfaceAlt
 
-		pcall(function()
-			local tagPill = Instance.new("Frame")
-			tagPill.Size = UDim2.new(0, 0, 0, 20)
-			tagPill.AutomaticSize = Enum.AutomaticSize.X
-			tagPill.BackgroundColor3 = tBgColor
-			tagPill.BorderSizePixel = 0
-			tagPill.ZIndex = 7
-			tagPill.Parent = WindowTagsContainer
-			Instance.new("UICorner", tagPill).CornerRadius = UDim.new(1, 0)
+		local tagPill = Instance.new("Frame")
+		tagPill.Size = UDim2.new(0, 0, 0, 22)
+		tagPill.AutomaticSize = Enum.AutomaticSize.X
+		tagPill.BackgroundColor3 = tBgColor
+		tagPill.BorderSizePixel = 0
+		tagPill.ZIndex = 7
+		tagPill.Parent = WindowTagsContainer
+		Instance.new("UICorner", tagPill).CornerRadius = UDim.new(1, 0)
 
-			local pad = Instance.new("UIPadding")
-			pad.PaddingLeft = UDim.new(0, tIcon ~= "" and 6 or 9)
-			pad.PaddingRight = UDim.new(0, 9)
-			pad.Parent = tagPill
+		local pillStroke = Instance.new("UIStroke")
+		pillStroke.Thickness = 1
+		pillStroke.Transparency = 0.65
+		pillStroke.Color = tTextColor
+		pillStroke.Parent = tagPill
 
-			local layout = Instance.new("UIListLayout")
-			layout.FillDirection = Enum.FillDirection.Horizontal
-			layout.VerticalAlignment = Enum.VerticalAlignment.Center
-			layout.Padding = UDim.new(0, 4)
-			layout.Parent = tagPill
+		local pad = Instance.new("UIPadding")
+		pad.PaddingLeft = UDim.new(0, tIcon ~= "" and 7 or 10)
+		pad.PaddingRight = UDim.new(0, 10)
+		pad.Parent = tagPill
 
-			if tIcon ~= "" then
-				local img = Instance.new("ImageLabel")
-				img.Size = UDim2.new(0, 11, 0, 11)
-				img.BackgroundTransparency = 1
-				img.Image = tIcon
-				img.ImageColor3 = tTextColor
-				img.ZIndex = 8
-				img.Parent = tagPill
+		local layout = Instance.new("UIListLayout")
+		layout.FillDirection = Enum.FillDirection.Horizontal
+		layout.VerticalAlignment = Enum.VerticalAlignment.Center
+		layout.Padding = UDim.new(0, 4)
+		layout.Parent = tagPill
+
+		local img = nil
+		if tIcon ~= "" then
+			img = Instance.new("ImageLabel")
+			img.Size = UDim2.new(0, 11, 0, 11)
+			img.BackgroundTransparency = 1
+			img.Image = tIcon
+			img.ImageColor3 = tTextColor
+			img.ZIndex = 8
+			img.Parent = tagPill
+		end
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.new(0, 0, 1, 0)
+		lbl.AutomaticSize = Enum.AutomaticSize.X
+		lbl.BackgroundTransparency = 1
+		lbl.Text = tText
+		lbl.TextColor3 = tTextColor
+		lbl.TextSize = 9.5
+		lbl.Font = Enum.Font.GothamBold
+		lbl.ZIndex = 8
+		lbl.Parent = tagPill
+
+		local api = {}
+		function api:SetText(newText)
+			if hasText(newText) then lbl.Text = tostring(newText) end
+		end
+		function api:SetColor(newBg, newTextColor)
+			if typeof(newBg) == "Color3" then
+				tagPill.BackgroundColor3 = newBg
 			end
-
-			local lbl = Instance.new("TextLabel")
-			lbl.Size = UDim2.new(0, 0, 1, 0)
-			lbl.AutomaticSize = Enum.AutomaticSize.X
-			lbl.BackgroundTransparency = 1
-			lbl.Text = tText
-			lbl.TextColor3 = tTextColor
-			lbl.TextSize = 9.5
-			lbl.Font = Enum.Font.GothamBold
-			lbl.ZIndex = 8
-			lbl.Parent = tagPill
-		end)
+			if typeof(newTextColor) == "Color3" then
+				lbl.TextColor3 = newTextColor
+				pillStroke.Color = newTextColor
+				if img then img.ImageColor3 = newTextColor end
+			end
+		end
+		function api:Destroy()
+			if tagPill and tagPill.Parent then tagPill:Destroy() end
+		end
+		return api
 	end
 
 	local CloseBtn = Instance.new("TextButton")
@@ -866,7 +909,6 @@ function RealmUI.CreateWindow(config)
 		RadarDot.Parent = RadarPulseHolder
 		Instance.new("UICorner", RadarDot).CornerRadius = UDim.new(1, 0)
 
-		-- Silent 1-second radar wave ring (no audio)
 		task.spawn(function()
 			while RadarPulseHolder and RadarPulseHolder.Parent do
 				if RadarDot then
@@ -1050,11 +1092,12 @@ function RealmUI.CreateWindow(config)
 		makeDraggable(WavesStatsFrame, WavesStatsFrame)
 	end
 
+	-- Right-side StatsFrame with non-overlapping headshot + badges
 	if pillUIFPSEnabled then
 		StatsFrame = Instance.new("Frame")
 		StatsFrame.Name = "StatsFrame"
-		StatsFrame.Size = UDim2.new(0, 234, 0, 32)
-		StatsFrame.Position = UDim2.new(1, -246, 0, 8)
+		StatsFrame.Size = UDim2.new(0, 236, 0, 32)
+		StatsFrame.Position = UDim2.new(1, -248, 0, 8)
 		StatsFrame.BackgroundColor3 = Theme.Shell
 		StatsFrame.BackgroundTransparency = loadingXUIEnabled and 1 or 0.05
 		StatsFrame.Visible = not loadingXUIEnabled
@@ -1076,17 +1119,19 @@ function RealmUI.CreateWindow(config)
 			end)
 		end)
 
+		local BadgeHolder = Instance.new("Frame")
+		BadgeHolder.Size = UDim2.new(1, -35, 1, 0)
+		BadgeHolder.Position = UDim2.new(0, 32, 0, 0)
+		BadgeHolder.BackgroundTransparency = 1
+		BadgeHolder.ZIndex = 51
+		BadgeHolder.Parent = StatsFrame
+
 		local StatsLayout = Instance.new("UIListLayout")
 		StatsLayout.FillDirection = Enum.FillDirection.Horizontal
 		StatsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
 		StatsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 		StatsLayout.Padding = UDim.new(0, 4)
-		StatsLayout.Parent = StatsFrame
-
-		local padSpacer = Instance.new("Frame")
-		padSpacer.Size = UDim2.new(0, 28, 1, 0)
-		padSpacer.BackgroundTransparency = 1
-		padSpacer.Parent = StatsFrame
+		StatsLayout.Parent = BadgeHolder
 
 		local function makeBadge(txt)
 			local l = Instance.new("TextLabel")
@@ -1096,8 +1141,8 @@ function RealmUI.CreateWindow(config)
 			l.TextColor3 = Theme.Text
 			l.TextSize = 8.5
 			l.Font = Enum.Font.GothamBold
-			l.ZIndex = 51
-			l.Parent = StatsFrame
+			l.ZIndex = 52
+			l.Parent = BadgeHolder
 			return l
 		end
 		PingLabel = makeBadge("0 MS")
