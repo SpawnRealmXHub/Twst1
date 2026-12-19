@@ -1,4 +1,4 @@
---// RealmUI Module (Full: Fixed Borders/Drag, Streamer Mode, Persistent Settings, Audio Resume, Strict LoadingXUI)
+--// RealmUI Module (Persistent Streamer Lock, Mugshot Masking, Circle Drag Fix, Audio Resume, Strict LoadingXUI)
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
@@ -31,6 +31,8 @@ local LucideIcons = {
 	["sparkles"] = "rbxassetid://10735016335",
 	["arrowleft"] = "rbxassetid://10709767827",
 }
+
+local MUGSHOT_ASSET = LucideIcons.user
 
 local Themes = {
 	Default = {
@@ -254,25 +256,44 @@ local function playSound(soundId, enabled, volume)
 	end)
 end
 
-local function makeDraggable(handle, object)
-	local dragging, dragInput, dragStart, startPos
+local function createDragController(object, extraHandles)
+	local dragging, dragInput, dragStart, startPos = false, nil, nil, nil
 	local goalPos = object.Position
 
-	handle.InputBegan:Connect(function(input)
+	local function beginDrag(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
 			dragStart = input.Position
 			startPos = object.Position
 			goalPos = startPos
 			input.Changed:Connect(function()
-				if input.UserInputState == Enum.UserInputState.End then dragging = false end
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
 			end)
 		end
-	end)
+	end
 
-	handle.InputChanged:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-			dragInput = input
+	local function attachHandle(handle)
+		if not handle then return end
+		handle.InputBegan:Connect(beginDrag)
+		handle.InputChanged:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+				dragInput = input
+			end
+		end)
+	end
+
+	attachHandle(object)
+	if type(extraHandles) == "table" then
+		for _, h in ipairs(extraHandles) do
+			attachHandle(h)
+		end
+	end
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
 		end
 	end)
 
@@ -291,7 +312,7 @@ local function makeDraggable(handle, object)
 	local conn
 	conn = RunService.RenderStepped:Connect(function(dt)
 		local ok = pcall(function()
-			if not object or not object.Parent or not handle or not handle.Parent then
+			if not object or not object.Parent then
 				error("disposed")
 			end
 			if dragging or (object.Position - goalPos).Magnitude > 0.5 then
@@ -311,11 +332,19 @@ local function makeDraggable(handle, object)
 	end)
 
 	return function(newPos, animate)
+		dragging = false
 		goalPos = newPos
 		if not animate and object and object.Parent then
 			object.Position = newPos
 		end
+	end, function()
+		return dragging
 	end
+end
+
+local function makeDraggable(handle, object)
+	local setPos = createDragController(object, { handle })
+	return setPos
 end
 
 local function attachDualMovingBorders(target, theme, thickness)
@@ -574,6 +603,10 @@ local function createPillTagUI(parentContainer, tagConfig, theme, onDestroy)
 	return api
 end
 
+local function escapePattern(s)
+	return tostring(s):gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1")
+end
+
 function RealmUI.CreateWindow(config)
 	config = type(config) == "table" and config or {}
 	local Theme = resolveTheme(config.Theme or config.theme)
@@ -591,7 +624,6 @@ function RealmUI.CreateWindow(config)
 	local pillUIWavesEnabled = (config.PillUIWaves == true)
 	local pillUIFPSEnabled = (config.PillUIFPS == true)
 
-	-- Strict opt-in: only runs when LoadingXUI is true or { Enabled = true }
 	local loadingCfg = type(config.LoadingXUI) == "table" and config.LoadingXUI or nil
 	local loadingXUIEnabled = (config.LoadingXUI == true)
 		or (loadingCfg ~= nil and loadingCfg.Enabled == true)
@@ -617,7 +649,11 @@ function RealmUI.CreateWindow(config)
 	local streamerModeEnabled = (savedCfg.StreamerMode == true)
 
 	local originalTexts = setmetatable({}, { __mode = "k" })
+	local originalImages = setmetatable({}, { __mode = "k" })
+	local guardedInstances = setmetatable({}, { __mode = "k" })
 	local streamerConns = {}
+	local streamerLoopRunning = false
+	local onStreamerStateChanged = nil
 
 	local function persistSettings()
 		saveSettings({
@@ -629,8 +665,16 @@ function RealmUI.CreateWindow(config)
 		})
 	end
 
+	local function isAvatarAsset(img)
+		if type(img) ~= "string" or img == "" then return false end
+		local lower = img:lower()
+		return lower:find("avatarheadshot", 1, true) ~= nil
+			or lower:find("type=avatar", 1, true) ~= nil
+			or lower:find("rbxthumb://type=avatar", 1, true) ~= nil
+	end
+
 	local function maskTextInstance(inst)
-		if not inst or not inst.Parent then return end
+		if not streamerModeEnabled or not inst or not inst.Parent then return end
 		if not (inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox")) then return end
 		local txt = inst.Text
 		if type(txt) ~= "string" or #txt == 0 then return end
@@ -643,24 +687,64 @@ function RealmUI.CreateWindow(config)
 				break
 			end
 		end
+		if not matched and LocalPlayer then
+			if (LocalPlayer.Name ~= "" and txt:find(LocalPlayer.Name, 1, true))
+				or (LocalPlayer.DisplayName ~= "" and txt:find(LocalPlayer.DisplayName, 1, true)) then
+				matched = true
+			end
+		end
+		if not matched then return end
 
-		if matched then
-			if originalTexts[inst] == nil then
-				originalTexts[inst] = txt
+		if originalTexts[inst] == nil then
+			originalTexts[inst] = txt
+		end
+		local masked = txt
+		for _, plr in ipairs(Players:GetPlayers()) do
+			local replacement = (plr == LocalPlayer) and "Hidden" or "Player"
+			if plr.DisplayName ~= "" then
+				masked = masked:gsub(escapePattern(plr.DisplayName), replacement)
 			end
-			local masked = txt
-			for _, plr in ipairs(Players:GetPlayers()) do
-				local replacement = (plr == LocalPlayer) and "Hidden" or "Player"
-				if plr.DisplayName ~= "" then
-					masked = masked:gsub(plr.DisplayName:gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1"), replacement)
+			if plr.Name ~= "" then
+				masked = masked:gsub("@" .. escapePattern(plr.Name), "@" .. replacement)
+				masked = masked:gsub(escapePattern(plr.Name), replacement)
+			end
+		end
+		if inst.Text ~= masked then
+			inst.Text = masked
+		end
+	end
+
+	local function maskImageInstance(inst)
+		if not streamerModeEnabled or not inst or not inst.Parent then return end
+		if not (inst:IsA("ImageLabel") or inst:IsA("ImageButton")) then return end
+		if isAvatarAsset(inst.Image) then
+			if originalImages[inst] == nil then
+				originalImages[inst] = inst.Image
+			end
+			if inst.Image ~= MUGSHOT_ASSET then
+				inst.Image = MUGSHOT_ASSET
+			end
+		end
+	end
+
+	local function hookInstanceForStreamer(inst)
+		if not inst or guardedInstances[inst] then return end
+		guardedInstances[inst] = true
+		pcall(maskTextInstance, inst)
+		pcall(maskImageInstance, inst)
+
+		if inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") then
+			table.insert(streamerConns, inst:GetPropertyChangedSignal("Text"):Connect(function()
+				if streamerModeEnabled then
+					pcall(maskTextInstance, inst)
 				end
-				if plr.Name ~= "" then
-					masked = masked:gsub(plr.Name:gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1"), replacement)
+			end))
+		elseif inst:IsA("ImageLabel") or inst:IsA("ImageButton") then
+			table.insert(streamerConns, inst:GetPropertyChangedSignal("Image"):Connect(function()
+				if streamerModeEnabled then
+					pcall(maskImageInstance, inst)
 				end
-			end
-			if inst.Text ~= masked then
-				inst.Text = masked
-			end
+			end))
 		end
 	end
 
@@ -670,32 +754,63 @@ function RealmUI.CreateWindow(config)
 			pcall(function() c:Disconnect() end)
 		end
 		table.clear(streamerConns)
+		table.clear(guardedInstances)
 
 		if enabled then
 			local roots = { CoreGui, LocalPlayer:FindFirstChildOfClass("PlayerGui"), workspace }
 			for _, root in ipairs(roots) do
 				if root then
 					for _, d in ipairs(root:GetDescendants()) do
-						pcall(maskTextInstance, d)
+						hookInstanceForStreamer(d)
 					end
 					table.insert(streamerConns, root.DescendantAdded:Connect(function(d)
 						task.defer(function()
 							if streamerModeEnabled then
-								pcall(maskTextInstance, d)
+								hookInstanceForStreamer(d)
 							end
 						end)
 					end))
 				end
 			end
+
+			if not streamerLoopRunning then
+				streamerLoopRunning = true
+				task.spawn(function()
+					while streamerModeEnabled do
+						for _, root in ipairs({ CoreGui, LocalPlayer:FindFirstChildOfClass("PlayerGui") }) do
+							if root then
+								for _, d in ipairs(root:GetDescendants()) do
+									if not streamerModeEnabled then break end
+									if d:IsA("TextLabel") or d:IsA("TextButton") then
+										pcall(maskTextInstance, d)
+									elseif d:IsA("ImageLabel") or d:IsA("ImageButton") then
+										pcall(maskImageInstance, d)
+									end
+								end
+							end
+						end
+						task.wait(1.25)
+					end
+					streamerLoopRunning = false
+				end)
+			end
 		else
 			for inst, orig in pairs(originalTexts) do
 				pcall(function()
-					if inst and inst.Parent then
-						inst.Text = orig
-					end
+					if inst and inst.Parent then inst.Text = orig end
+				end)
+			end
+			for inst, orig in pairs(originalImages) do
+				pcall(function()
+					if inst and inst.Parent then inst.Image = orig end
 				end)
 			end
 			table.clear(originalTexts)
+			table.clear(originalImages)
+		end
+
+		if onStreamerStateChanged then
+			pcall(onStreamerStateChanged, enabled)
 		end
 	end
 
@@ -820,6 +935,7 @@ function RealmUI.CreateWindow(config)
 	attachDualMovingBorders(Main, Theme, 2.5)
 	attachThemeDecor(Main, Theme, 2)
 
+	-- Minimized Circle Button (draggable on both outer frame and button without blocking click)
 	local ToggleBtnOuter = Instance.new("Frame")
 	ToggleBtnOuter.Name = "ToggleBtnOuter"
 	ToggleBtnOuter.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -828,6 +944,7 @@ function RealmUI.CreateWindow(config)
 	ToggleBtnOuter.BackgroundColor3 = Theme.Shell
 	ToggleBtnOuter.BackgroundTransparency = 0.04
 	ToggleBtnOuter.BorderSizePixel = 0
+	ToggleBtnOuter.Active = true
 	ToggleBtnOuter.Visible = false
 	ToggleBtnOuter.ZIndex = 60
 	ToggleBtnOuter.Parent = ScreenGui
@@ -845,8 +962,7 @@ function RealmUI.CreateWindow(config)
 	ToggleBtn.Parent = ToggleBtnOuter
 	Instance.new("UICorner", ToggleBtn).CornerRadius = UDim.new(1, 0)
 
-	local setTogglePos = makeDraggable(ToggleBtnOuter, ToggleBtnOuter)
-	makeDraggable(ToggleBtn, ToggleBtnOuter)
+	local setTogglePos, isToggleDragging = createDragController(ToggleBtnOuter, { ToggleBtn })
 	table.insert(positionResetters, function(animate)
 		setTogglePos(UDim2.new(0.5, 0, 0.5, 0), animate)
 	end)
@@ -870,9 +986,22 @@ function RealmUI.CreateWindow(config)
 		setThemeSoundActive(true, false)
 	end
 
-	ToggleBtn.MouseButton1Click:Connect(openWindow)
+	local togglePressPos = nil
+	ToggleBtn.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			togglePressPos = input.Position
+		end
+	end)
+	ToggleBtn.MouseButton1Click:Connect(function()
+		if isToggleDragging() then return end
+		local mousePos = UserInputService:GetMouseLocation()
+		if togglePressPos and (Vector2.new(mousePos.X, mousePos.Y) - Vector2.new(togglePressPos.X, togglePressPos.Y)).Magnitude > 8 then
+			return
+		end
+		openWindow()
+	end)
 
-	local WavesStatsFrame, StatsFrame = nil, nil
+	local WavesStatsFrame, StatsFrame, RightHeadshot = nil, nil, nil
 
 	local function runLoader(afterDone)
 		local MainFrame = Instance.new("Frame")
@@ -1050,7 +1179,7 @@ function RealmUI.CreateWindow(config)
 		setMainPos(UDim2.new(0.5, 0, 0.5, 0), animate)
 	end)
 
-	--// Right Header Strip (draggable everywhere including over tag container)
+	--// Right Header Strip
 	local HeaderStrip = Instance.new("Frame")
 	HeaderStrip.Size = UDim2.new(1, -174, 0, 40)
 	HeaderStrip.Position = UDim2.new(0, 166, 0, 8)
@@ -1192,6 +1321,7 @@ function RealmUI.CreateWindow(config)
 	TabList.SortOrder = Enum.SortOrder.LayoutOrder
 	TabList.Parent = TabContainer
 
+	local refreshProfileCard = nil
 	if hasUserCard then
 		local isAnonymous = (userConfig.Anonymous == true)
 		local ProfileCard = Instance.new("TextButton")
@@ -1208,23 +1338,15 @@ function RealmUI.CreateWindow(config)
 		AvatarImg.Size = UDim2.new(0, 30, 0, 30)
 		AvatarImg.Position = UDim2.new(0, 8, 0.5, -15)
 		AvatarImg.BackgroundColor3 = Theme.SurfaceAlt
+		AvatarImg.ImageColor3 = Theme.IconTint
 		AvatarImg.ZIndex = 7
 		AvatarImg.Parent = ProfileCard
 		Instance.new("UICorner", AvatarImg).CornerRadius = UDim.new(1, 0)
-
-		if isAnonymous or streamerModeEnabled then
-			AvatarImg.Image = LucideIcons.user
-		else
-			task.spawn(function()
-				pcall(function() AvatarImg.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", LocalPlayer.UserId) end)
-			end)
-		end
 
 		local NameLbl = Instance.new("TextLabel")
 		NameLbl.Size = UDim2.new(1, -44, 0, 15)
 		NameLbl.Position = UDim2.new(0, 42, 0, 8)
 		NameLbl.BackgroundTransparency = 1
-		NameLbl.Text = (isAnonymous or streamerModeEnabled) and "Hidden" or LocalPlayer.Name
 		NameLbl.TextColor3 = Theme.Text
 		NameLbl.TextSize = 10
 		NameLbl.Font = Enum.Font.GothamBold
@@ -1237,13 +1359,32 @@ function RealmUI.CreateWindow(config)
 		HandleLbl.Size = UDim2.new(1, -44, 0, 13)
 		HandleLbl.Position = UDim2.new(0, 42, 0, 24)
 		HandleLbl.BackgroundTransparency = 1
-		HandleLbl.Text = (isAnonymous or streamerModeEnabled) and "Streamer Mode" or ("@" .. LocalPlayer.Name)
 		HandleLbl.TextColor3 = Theme.Muted
 		HandleLbl.TextSize = 8.5
 		HandleLbl.Font = Enum.Font.GothamMedium
 		HandleLbl.TextXAlignment = Enum.TextXAlignment.Left
 		HandleLbl.ZIndex = 7
 		HandleLbl.Parent = ProfileCard
+
+		refreshProfileCard = function()
+			local hide = isAnonymous or streamerModeEnabled
+			if hide then
+				AvatarImg.Image = MUGSHOT_ASSET
+				NameLbl.Text = "Hidden"
+				HandleLbl.Text = streamerModeEnabled and "Streamer Mode" or "Hidden"
+			else
+				NameLbl.Text = LocalPlayer.Name
+				HandleLbl.Text = "@" .. LocalPlayer.Name
+				task.spawn(function()
+					pcall(function()
+						if not (isAnonymous or streamerModeEnabled) then
+							AvatarImg.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", LocalPlayer.UserId)
+						end
+					end)
+				end)
+			end
+		end
+		refreshProfileCard()
 
 		ProfileCard.MouseButton1Click:Connect(function()
 			playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
@@ -1495,7 +1636,7 @@ function RealmUI.CreateWindow(config)
 		end
 	end)
 
-	local setStreamerToggleUI = makeSettingsToggle(158, "Streamer Mode", "Hide your & server names in CoreGui/leaderboard", streamerModeEnabled, function(val)
+	local setStreamerToggleUI = makeSettingsToggle(158, "Streamer Mode", "Lock-hide all names & mugshots in CoreGui/UI", streamerModeEnabled, function(val)
 		setStreamerMode(val)
 		persistSettings()
 	end)
@@ -1608,41 +1749,6 @@ function RealmUI.CreateWindow(config)
 		RadarDot.Parent = RadarPulseHolder
 		Instance.new("UICorner", RadarDot).CornerRadius = UDim.new(1, 0)
 
-		task.spawn(function()
-			while RadarPulseHolder and RadarPulseHolder.Parent do
-				if RadarDot then
-					local ring = Instance.new("Frame")
-					ring.AnchorPoint = Vector2.new(0.5, 0.5)
-					ring.Position = UDim2.new(0.5, 0, 0.5, 0)
-					ring.Size = UDim2.new(0, 8, 0, 8)
-					ring.BackgroundTransparency = 1
-					ring.BorderSizePixel = 0
-					ring.ZIndex = 53
-					ring.Parent = RadarPulseHolder
-					Instance.new("UICorner", ring).CornerRadius = UDim.new(1, 0)
-
-					local stroke = Instance.new("UIStroke")
-					stroke.Color = currentRadarColor
-					stroke.Thickness = 1.6
-					stroke.Transparency = 0.1
-					stroke.Parent = ring
-
-					local twSize = TweenService:Create(ring, TweenInfo.new(0.85, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-						Size = UDim2.new(0, 22, 0, 22),
-					})
-					local twFade = TweenService:Create(stroke, TweenInfo.new(0.85, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-						Transparency = 1,
-					})
-					twSize:Play()
-					twFade:Play()
-					task.delay(0.9, function()
-						if ring and ring.Parent then ring:Destroy() end
-					end)
-				end
-				task.wait(1)
-			end
-		end)
-
 		local CenterIcon = Instance.new("ImageLabel")
 		CenterIcon.Size = UDim2.new(0, 16, 0, 16)
 		CenterIcon.Position = UDim2.new(0, 37, 0.5, -8)
@@ -1739,22 +1845,6 @@ function RealmUI.CreateWindow(config)
 		PlrCardLbl = makeCard(0, 72, "Players 1")
 		OnlineCardLbl = makeCard(0.5, 72, "Active 0")
 
-		task.spawn(function()
-			while WavesStatsFrame and WavesStatsFrame.Parent do
-				pcall(function()
-					local activeCount = #Players:GetPlayers()
-					local ok, result = pcall(function()
-						return HttpService:JSONDecode(game:HttpGet("https://games.roblox.com/v1/games?universeIds=" .. tostring(game.GameId)))
-					end)
-					if ok and result and result.data and result.data[1] and result.data[1].playing then
-						activeCount = result.data[1].playing
-					end
-					OnlineCardLbl.Text = "Active " .. formatNumber(activeCount)
-				end)
-				task.wait(12)
-			end
-		end)
-
 		local RestoreBtn = Instance.new("TextButton")
 		RestoreBtn.Size = UDim2.new(1, -16, 0, 24)
 		RestoreBtn.Position = UDim2.new(0, 8, 0, 102)
@@ -1795,6 +1885,7 @@ function RealmUI.CreateWindow(config)
 		end)
 	end
 
+	local refreshTopRightMugshot = nil
 	if pillUIFPSEnabled then
 		StatsFrame = Instance.new("Frame")
 		StatsFrame.Name = "StatsFrame"
@@ -1808,20 +1899,29 @@ function RealmUI.CreateWindow(config)
 		Instance.new("UICorner", StatsFrame).CornerRadius = UDim.new(1, 0)
 		attachDualMovingBorders(StatsFrame, Theme, 2.2)
 
-		local RightHeadshot = Instance.new("ImageLabel")
+		RightHeadshot = Instance.new("ImageLabel")
 		RightHeadshot.Size = UDim2.new(0, 24, 0, 24)
 		RightHeadshot.Position = UDim2.new(0, 5, 0.5, -12)
 		RightHeadshot.BackgroundColor3 = Theme.SurfaceAlt
+		RightHeadshot.ImageColor3 = Theme.IconTint
 		RightHeadshot.ZIndex = 52
 		RightHeadshot.Parent = StatsFrame
 		Instance.new("UICorner", RightHeadshot).CornerRadius = UDim.new(1, 0)
-		task.spawn(function()
-			pcall(function()
-				if not streamerModeEnabled then
-					RightHeadshot.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", LocalPlayer.UserId)
-				end
-			end)
-		end)
+
+		refreshTopRightMugshot = function()
+			if streamerModeEnabled then
+				RightHeadshot.Image = MUGSHOT_ASSET
+			else
+				task.spawn(function()
+					pcall(function()
+						if not streamerModeEnabled then
+							RightHeadshot.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", LocalPlayer.UserId)
+						end
+					end)
+				end)
+			end
+		end
+		refreshTopRightMugshot()
 
 		local BadgeHolder = Instance.new("Frame")
 		BadgeHolder.Size = UDim2.new(1, -35, 1, 0)
@@ -1856,6 +1956,11 @@ function RealmUI.CreateWindow(config)
 		table.insert(positionResetters, function(animate)
 			setStatsPos(UDim2.new(1, -248, 0, 8), animate)
 		end)
+	end
+
+	onStreamerStateChanged = function()
+		if refreshProfileCard then pcall(refreshProfileCard) end
+		if refreshTopRightMugshot then pcall(refreshTopRightMugshot) end
 	end
 
 	local frameCount, fpsTimer, currentFps = 0, 0, 60
