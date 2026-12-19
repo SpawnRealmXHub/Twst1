@@ -1,4 +1,4 @@
---// RealmUI Module (Button-Safe Drag, No Upward Teleport, No Self-Chat Wipe, BubbleChat Preserved, /clear Wipe, Studio Icon)
+--// RealmUI Module (ConfigurationSaving, Theme-Aware X Warn Modal, Custom Dialog API up to 4 Buttons, Button-Safe Drag, Studio Icon)
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
@@ -33,10 +33,14 @@ local LucideIcons = {
 	["sparkles"] = "rbxassetid://10735016335",
 	["arrowleft"] = "rbxassetid://10709767827",
 	["roblox"] = "rbxassetid://7641125882",
+	["warn"] = "rbxassetid://83610207246939",
+	["warning"] = "rbxassetid://83610207246939",
+	["alert"] = "rbxassetid://83610207246939",
 }
 
 local MUGSHOT_ASSET = "rbxthumb://type=AvatarHeadShot&id=1&w=150&h=150"
 local STUDIO_ICON = "rbxassetid://11570895459"
+local WARN_ICON = "rbxassetid://83610207246939"
 
 local Themes = {
 	Default = {
@@ -114,7 +118,12 @@ local Themes = {
 }
 
 local MemorySettingsCache = {}
+local MemoryConfigCache = {}
 local SETTINGS_FILE = "SpawnRealmX_Settings.json"
+
+local function getConfigFileName()
+	return "SpawnRealmX_Config_" .. tostring(game.PlaceId or 0) .. ".json"
+end
 
 local function loadSavedSettings()
 	local defaults = {
@@ -149,6 +158,37 @@ local function saveSettings(tbl)
 	MemorySettingsCache[SETTINGS_FILE] = encoded
 	pcall(function()
 		if writefile then writefile(SETTINGS_FILE, encoded) end
+	end)
+end
+
+local function loadElementConfigStore()
+	local fileName = getConfigFileName()
+	local raw = nil
+	pcall(function()
+		if isfile and isfile(fileName) then
+			raw = readfile(fileName)
+		end
+	end)
+	if not raw and MemoryConfigCache[fileName] then
+		raw = MemoryConfigCache[fileName]
+	end
+	if type(raw) == "string" and #raw > 0 then
+		local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+		if ok and type(decoded) == "table" then
+			return decoded
+		end
+	end
+	return {}
+end
+
+local function saveElementConfigStore(store)
+	local fileName = getConfigFileName()
+	local encoded = nil
+	pcall(function() encoded = HttpService:JSONEncode(store) end)
+	if not encoded then return end
+	MemoryConfigCache[fileName] = encoded
+	pcall(function()
+		if writefile then writefile(fileName, encoded) end
 	end)
 end
 
@@ -275,8 +315,10 @@ local function attachDrag(targetObject, handles, ignoreHandles, onTap)
 
 	local function getCurrentOffsetPos()
 		local parent = targetObject.Parent
-		local pw = (parent and parent:IsA("GuiObject")) and parent.AbsoluteSize.X or workspace.CurrentCamera.ViewportSize.X
-		local ph = (parent and parent:IsA("GuiObject")) and parent.AbsoluteSize.Y or workspace.CurrentCamera.ViewportSize.Y
+		local cam = workspace.CurrentCamera
+		local vp = cam and cam.ViewportSize or Vector2.new(1920, 1080)
+		local pw = (parent and parent:IsA("GuiObject")) and parent.AbsoluteSize.X or vp.X
+		local ph = (parent and parent:IsA("GuiObject")) and parent.AbsoluteSize.Y or vp.Y
 		local pos = targetObject.Position
 		return Vector2.new(pos.X.Scale * pw + pos.X.Offset, pos.Y.Scale * ph + pos.Y.Offset)
 	end
@@ -611,10 +653,199 @@ local function escapePattern(s)
 	return tostring(s):gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1")
 end
 
+-- Reusable Dialog / Warn Popup (supports up to 4 buttons, custom theme/colors, Lucide or image icon)
+local function createDialogPopup(parentGui, theme, soundEnabled, opts)
+	opts = type(opts) == "table" and opts or {}
+
+	local bgColor = opts.BackgroundColor or opts.Color or theme.Shell
+	local borderColor = opts.BorderColor or theme.Border
+	local textColor = opts.TextColor or theme.Text
+	local subtitleColor = opts.SubtitleColor or theme.Accent
+	local mutedColor = opts.MutedColor or theme.Muted
+	local iconAsset = getIconAsset(opts.Icon)
+	if iconAsset == "" then iconAsset = WARN_ICON end
+	local iconColor = opts.IconColor or opts.Accent or theme.Accent
+
+	local titleStr = hasText(opts.Title) and tostring(opts.Title) or "Confirmation"
+	local subtitleStr = hasText(opts.Subtitle) and tostring(opts.Subtitle) or "ACTION CONFIRMATION"
+	local descStr = hasText(opts.Description) and tostring(opts.Description) or ""
+
+	local buttons = type(opts.Buttons) == "table" and opts.Buttons or {}
+	local buttonCount = math.clamp(#buttons, 1, 4)
+
+	local backdrop = Instance.new("TextButton")
+	backdrop.Name = "SR_DialogBackdrop"
+	backdrop.Size = UDim2.new(1, 0, 1, 0)
+	backdrop.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+	backdrop.BackgroundTransparency = 0.55
+	backdrop.AutoButtonColor = false
+	backdrop.Text = ""
+	backdrop.ZIndex = 120
+	backdrop.Parent = parentGui
+
+	local card = Instance.new("Frame")
+	card.Name = "SR_DialogCard"
+	card.AnchorPoint = Vector2.new(0.5, 0.5)
+	card.Position = UDim2.new(0.5, 0, 0.5, 0)
+	card.Size = UDim2.new(0, 0, 0, 0)
+	card.BackgroundColor3 = bgColor
+	card.BackgroundTransparency = 0.04
+	card.ClipsDescendants = true
+	card.ZIndex = 121
+	card.Parent = backdrop
+	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 16)
+
+	local cardStroke = Instance.new("UIStroke")
+	cardStroke.Thickness = 1.8
+	cardStroke.Color = borderColor
+	cardStroke.Transparency = 0.35
+	cardStroke.Parent = card
+
+	local iconBox = Instance.new("Frame")
+	iconBox.Size = UDim2.new(0, 44, 0, 44)
+	iconBox.Position = UDim2.new(0, 20, 0, 22)
+	iconBox.BackgroundColor3 = theme.Surface
+	iconBox.ZIndex = 122
+	iconBox.Parent = card
+	Instance.new("UICorner", iconBox).CornerRadius = UDim.new(0, 10)
+	local iconStroke = Instance.new("UIStroke")
+	iconStroke.Thickness = 1.2
+	iconStroke.Color = iconColor
+	iconStroke.Transparency = 0.45
+	iconStroke.Parent = iconBox
+
+	local iconImg = Instance.new("ImageLabel")
+	iconImg.AnchorPoint = Vector2.new(0.5, 0.5)
+	iconImg.Position = UDim2.new(0.5, 0, 0.5, 0)
+	iconImg.Size = UDim2.new(0, 26, 0, 26)
+	iconImg.BackgroundTransparency = 1
+	iconImg.Image = iconAsset
+	iconImg.ImageColor3 = iconColor
+	iconImg.ScaleType = Enum.ScaleType.Fit
+	iconImg.ZIndex = 123
+	iconImg.Parent = iconBox
+
+	local subLbl = Instance.new("TextLabel")
+	subLbl.Size = UDim2.new(1, -92, 0, 14)
+	subLbl.Position = UDim2.new(0, 76, 0, 20)
+	subLbl.BackgroundTransparency = 1
+	subLbl.Text = subtitleStr:upper()
+	subLbl.TextColor3 = subtitleColor
+	subLbl.TextSize = 9.5
+	subLbl.Font = Enum.Font.GothamBold
+	subLbl.TextXAlignment = Enum.TextXAlignment.Left
+	subLbl.ZIndex = 122
+	subLbl.Parent = card
+
+	local titleLbl = Instance.new("TextLabel")
+	titleLbl.Size = UDim2.new(1, -92, 0, 24)
+	titleLbl.Position = UDim2.new(0, 76, 0, 35)
+	titleLbl.BackgroundTransparency = 1
+	titleLbl.Text = titleStr
+	titleLbl.TextColor3 = textColor
+	titleLbl.TextSize = 16.5
+	titleLbl.Font = Enum.Font.GothamBold
+	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+	titleLbl.TextTruncate = Enum.TextTruncate.AtEnd
+	titleLbl.ZIndex = 122
+	titleLbl.Parent = card
+
+	local descLbl = Instance.new("TextLabel")
+	descLbl.Size = UDim2.new(1, -40, 0, 62)
+	descLbl.Position = UDim2.new(0, 20, 0, 74)
+	descLbl.BackgroundTransparency = 1
+	descLbl.Text = descStr
+	descLbl.TextColor3 = mutedColor
+	descLbl.TextSize = 11.5
+	descLbl.Font = Enum.Font.Gotham
+	descLbl.TextWrapped = true
+	descLbl.TextXAlignment = Enum.TextXAlignment.Left
+	descLbl.TextYAlignment = Enum.TextYAlignment.Top
+	descLbl.ZIndex = 122
+	descLbl.Parent = card
+
+	local btnHolder = Instance.new("Frame")
+	btnHolder.Size = UDim2.new(1, -40, 0, 38)
+	btnHolder.Position = UDim2.new(0, 20, 1, -56)
+	btnHolder.BackgroundTransparency = 1
+	btnHolder.ZIndex = 122
+	btnHolder.Parent = card
+
+	local btnLayout = Instance.new("UIListLayout")
+	btnLayout.FillDirection = Enum.FillDirection.Horizontal
+	btnLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	btnLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+	btnLayout.Padding = UDim.new(0, 8)
+	btnLayout.Parent = btnHolder
+
+	local closed = false
+	local function closeDialog()
+		if closed then return end
+		closed = true
+		local tw = TweenService:Create(card, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+			Size = UDim2.new(0, 0, 0, 0),
+		})
+		tw:Play()
+		tw.Completed:Connect(function()
+			if backdrop and backdrop.Parent then backdrop:Destroy() end
+		end)
+	end
+
+	local gap = 8 * (buttonCount - 1)
+	for i = 1, buttonCount do
+		local bCfg = type(buttons[i]) == "table" and buttons[i] or {}
+		local bText = hasText(bCfg.Text or bCfg.Title) and tostring(bCfg.Text or bCfg.Title) or ("Option " .. i)
+		local bBg = bCfg.Color or bCfg.BackgroundColor or (i == buttonCount and theme.Accent or theme.SurfaceAlt)
+		local bTxtColor = bCfg.TextColor or (i == buttonCount and theme.ToggleThumbOn or textColor)
+
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(1 / buttonCount, -gap / buttonCount, 1, 0)
+		btn.BackgroundColor3 = bBg
+		btn.Text = bText
+		btn.TextColor3 = bTxtColor
+		btn.TextSize = 11.5
+		btn.Font = Enum.Font.GothamBold
+		btn.ZIndex = 123
+		btn.Parent = btnHolder
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 10)
+
+		btn.MouseButton1Click:Connect(function()
+			playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
+			local shouldClose = (bCfg.CloseOnClick ~= false)
+			if bCfg.Callback then pcall(bCfg.Callback) end
+			if shouldClose then closeDialog() end
+		end)
+	end
+
+	TweenService:Create(card, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+		Size = UDim2.new(0, 420, 0, 206),
+	}):Play()
+
+	return {
+		Close = closeDialog,
+		Instance = backdrop,
+	}
+end
+
 function RealmUI.CreateWindow(config)
 	config = type(config) == "table" and config or {}
 	local Theme = resolveTheme(config.Theme or config.theme)
 	local savedCfg = loadSavedSettings()
+
+	local windowConfigSaving = (config.ConfigurationSaving == true)
+	local elementConfigStore = windowConfigSaving and loadElementConfigStore() or {}
+
+	local function readSavedElement(key, fallback)
+		if not windowConfigSaving then return fallback end
+		if elementConfigStore[key] ~= nil then return elementConfigStore[key] end
+		return fallback
+	end
+
+	local function writeSavedElement(key, value)
+		if not windowConfigSaving then return end
+		elementConfigStore[key] = value
+		saveElementConfigStore(elementConfigStore)
+	end
 
 	local hasTitle = hasText(config.name or config.Name)
 	local titleText = hasTitle and tostring(config.name or config.Name) or "REALM UI"
@@ -1054,6 +1285,10 @@ function RealmUI.CreateWindow(config)
 		end)
 	end)
 
+	function window:Dialog(opts)
+		return createDialogPopup(ScreenGui, Theme, soundEnabled, opts)
+	end
+
 	local targetWidth = 560
 	local targetHeight = 280
 
@@ -1374,10 +1609,36 @@ function RealmUI.CreateWindow(config)
 		setMainPos(UDim2.new(0.5, 0, 0.5, 0), animate)
 	end)
 
+	-- Theme-aware X close confirmation dialog
 	CloseBtn.MouseButton1Click:Connect(function()
 		playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
-		setFocusedBlur(false, true)
-		pcall(function() getProtectedParent(false):Destroy() end)
+		local desc = windowConfigSaving
+			and ("Are you sure you want to close " .. titleText .. "? The UI will close and your saved configuration will be kept.")
+			or ("Are you sure you want to unload " .. titleText .. "? All active features, keybinds, and visual interfaces will be permanently destroyed.")
+
+		createDialogPopup(ScreenGui, Theme, soundEnabled, {
+			Title = "Unload " .. titleText .. "?",
+			Subtitle = "ACTION CONFIRMATION",
+			Description = desc,
+			Icon = WARN_ICON,
+			IconColor = Theme.Accent,
+			Buttons = {
+				{
+					Text = "Cancel",
+					Color = Theme.SurfaceAlt,
+					TextColor = Theme.Text,
+				},
+				{
+					Text = windowConfigSaving and "Close" or "Unload",
+					Color = Theme.Accent,
+					TextColor = Theme.ToggleThumbOn,
+					Callback = function()
+						setFocusedBlur(false, true)
+						pcall(function() getProtectedParent(false):Destroy() end)
+					end,
+				},
+			},
+		})
 	end)
 
 	local minimizing = false
@@ -2292,8 +2553,27 @@ function RealmUI.CreateWindow(config)
 				SectionFrame.Size = UDim2.new(1, 0, 0, InnerList.AbsoluteContentSize.Y + 12)
 			end)
 
-			function section:CreateToggle(name, desc, default, callback)
+			local function isItemSavingEnabled(itemCfg)
+				if windowConfigSaving then
+					-- Ignored if duplicated on the item; window-level saving stays active
+					return true
+				end
+				return type(itemCfg) == "table" and itemCfg.ConfigurationSaving == true
+			end
+
+			function section:CreateToggle(name, desc, default, callback, itemConfig)
+				if type(callback) == "table" and itemConfig == nil then
+					itemConfig = callback
+					callback = nil
+				end
+				local saveThis = isItemSavingEnabled(itemConfig)
+				local key = "toggle:" .. tabName .. ":" .. tostring(sectionTitle) .. ":" .. tostring(name or "Toggle")
 				local state = (default == true)
+				if saveThis then
+					local store = loadElementConfigStore()
+					if store[key] ~= nil then state = (store[key] == true) end
+				end
+
 				local hasDesc = hasText(desc)
 				local ToggleItem = Instance.new("Frame")
 				ToggleItem.Size = UDim2.new(1, -14, 0, hasDesc and 36 or 26)
@@ -2345,6 +2625,10 @@ function RealmUI.CreateWindow(config)
 				Circle.Parent = TBtn
 				Instance.new("UICorner", Circle).CornerRadius = UDim.new(1, 0)
 
+				if saveThis and state then
+					task.defer(function() pcall(callback, state) end)
+				end
+
 				TBtn.MouseButton1Click:Connect(function()
 					playSound("rbxassetid://75698187458888", soundEnabled, 2.0)
 					state = not state
@@ -2353,11 +2637,23 @@ function RealmUI.CreateWindow(config)
 						BackgroundColor3 = state and Theme.ToggleThumbOn or Theme.Text,
 					}):Play()
 					TweenService:Create(TBtn, TWEEN_INFO, { BackgroundColor3 = state and Theme.ToggleOn or Theme.ToggleOff }):Play()
+					if saveThis then
+						local store = loadElementConfigStore()
+						store[key] = state
+						saveElementConfigStore(store)
+					end
 					if callback then pcall(callback, state) end
 				end)
 			end
 
-			function section:CreateButton(name, callback)
+			function section:CreateButton(name, callback, itemConfig)
+				if type(callback) == "table" and itemConfig == nil then
+					itemConfig = callback
+					callback = nil
+				end
+				local saveThis = isItemSavingEnabled(itemConfig)
+				local key = "button:" .. tabName .. ":" .. tostring(sectionTitle) .. ":" .. tostring(name or "Button")
+
 				local Btn = Instance.new("TextButton")
 				Btn.Size = UDim2.new(1, -14, 0, 26)
 				Btn.BackgroundColor3 = Theme.SurfaceAlt
@@ -2372,16 +2668,41 @@ function RealmUI.CreateWindow(config)
 				Btn.Parent = SectionFrame
 				Instance.new("UICorner", Btn).CornerRadius = UDim.new(0, 8)
 
+				if saveThis then
+					local store = loadElementConfigStore()
+					if store[key] == true then
+						Btn.Text = "  " .. tostring(name or "Button") .. "  [Saved]"
+					end
+				end
+
 				Btn.MouseButton1Click:Connect(function()
 					playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
+					if saveThis then
+						local store = loadElementConfigStore()
+						store[key] = true
+						saveElementConfigStore(store)
+						Btn.Text = "  " .. tostring(name or "Button") .. "  [Saved]"
+					end
 					if callback then pcall(callback) end
 				end)
 			end
 
-			function section:CreateSlider(name, min, max, default, callback)
+			function section:CreateSlider(name, min, max, default, callback, itemConfig)
+				if type(callback) == "table" and itemConfig == nil then
+					itemConfig = callback
+					callback = nil
+				end
 				min = tonumber(min) or 0
 				max = tonumber(max) or 100
+				local saveThis = isItemSavingEnabled(itemConfig)
+				local key = "slider:" .. tabName .. ":" .. tostring(sectionTitle) .. ":" .. tostring(name or "Slider")
 				local value = math.clamp(tonumber(default) or min, min, max)
+				if saveThis then
+					local store = loadElementConfigStore()
+					if type(store[key]) == "number" then
+						value = math.clamp(store[key], min, max)
+					end
+				end
 				local span = (max == min) and 1 or (max - min)
 
 				local SliderItem = Instance.new("Frame")
@@ -2432,12 +2753,21 @@ function RealmUI.CreateWindow(config)
 				SliderFill.Parent = SliderBar
 				Instance.new("UICorner", SliderFill).CornerRadius = UDim.new(1, 0)
 
+				if saveThis then
+					task.defer(function() pcall(callback, value) end)
+				end
+
 				local dragging = false
 				local function updateSlider(input)
 					local pos = math.clamp((input.Position.X - SliderBar.AbsolutePosition.X) / math.max(1, SliderBar.AbsoluteSize.X), 0, 1)
 					value = math.floor(min + (max - min) * pos)
 					SliderFill.Size = UDim2.new(pos, 0, 1, 0)
 					ValLabel.Text = tostring(value)
+					if saveThis then
+						local store = loadElementConfigStore()
+						store[key] = value
+						saveElementConfigStore(store)
+					end
 					if callback then pcall(callback, value) end
 				end
 
