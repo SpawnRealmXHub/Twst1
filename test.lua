@@ -1,4 +1,4 @@
---// RealmUI Module (Fixed Borders, Persistent Settings, Strong Blur, Audio Resume, Themed Loader, Header Drag)
+--// RealmUI Module (Full: Fixed Borders/Drag, Streamer Mode, Persistent Settings, Audio Resume, Strict LoadingXUI)
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
@@ -116,6 +116,7 @@ local function loadSavedSettings()
 		BlurSize = 26,
 		ThemeSounds = true,
 		SoundVolume = 0.45,
+		StreamerMode = false,
 	}
 	local raw = nil
 	pcall(function()
@@ -289,34 +290,34 @@ local function makeDraggable(handle, object)
 
 	local conn
 	conn = RunService.RenderStepped:Connect(function(dt)
-		local alive = pcall(function()
-			return object ~= nil and object.Parent ~= nil
+		local ok = pcall(function()
+			if not object or not object.Parent or not handle or not handle.Parent then
+				error("disposed")
+			end
+			if dragging or (object.Position - goalPos).Magnitude > 0.5 then
+				local alpha = math.clamp(dt * 18, 0, 1)
+				local cur = object.Position
+				object.Position = UDim2.new(
+					cur.X.Scale + (goalPos.X.Scale - cur.X.Scale) * alpha,
+					cur.X.Offset + (goalPos.X.Offset - cur.X.Offset) * alpha,
+					cur.Y.Scale + (goalPos.Y.Scale - cur.Y.Scale) * alpha,
+					cur.Y.Offset + (goalPos.Y.Offset - cur.Y.Offset) * alpha
+				)
+			end
 		end)
-		if not alive then
-			if conn then conn:Disconnect() end
-			return
-		end
-		if dragging or (object.Position - goalPos).Magnitude > 0.5 then
-			local alpha = math.clamp(dt * 18, 0, 1)
-			local cur = object.Position
-			object.Position = UDim2.new(
-				cur.X.Scale + (goalPos.X.Scale - cur.X.Scale) * alpha,
-				cur.X.Offset + (goalPos.X.Offset - cur.X.Offset) * alpha,
-				cur.Y.Scale + (goalPos.Y.Scale - cur.Y.Scale) * alpha,
-				cur.Y.Offset + (goalPos.Y.Offset - cur.Y.Offset) * alpha
-			)
+		if not ok and conn then
+			conn:Disconnect()
 		end
 	end)
 
 	return function(newPos, animate)
 		goalPos = newPos
-		if not animate then
+		if not animate and object and object.Parent then
 			object.Position = newPos
 		end
 	end
 end
 
--- Guarded RenderStepped dual border rotation (prevents repeated line-217 errors)
 local function attachDualMovingBorders(target, theme, thickness)
 	if not target then return end
 
@@ -491,9 +492,7 @@ local function attachThemeDecor(parentFrame, theme, zIndex)
 end
 
 local function createPillTagUI(parentContainer, tagConfig, theme, onDestroy)
-	if type(tagConfig) == "string" then
-		tagConfig = { Title = tagConfig }
-	end
+	if type(tagConfig) == "string" then tagConfig = { Title = tagConfig } end
 	if type(tagConfig) ~= "table" then return nil end
 
 	local tText = hasText(tagConfig.Title or tagConfig.title or tagConfig.Text or tagConfig.text)
@@ -559,9 +558,7 @@ local function createPillTagUI(parentContainer, tagConfig, theme, onDestroy)
 	end
 	function api:SetColor(newBg, newTextColor)
 		if destroyed then return end
-		if typeof(newBg) == "Color3" then
-			tagPill.BackgroundColor3 = newBg
-		end
+		if typeof(newBg) == "Color3" then tagPill.BackgroundColor3 = newBg end
 		if typeof(newTextColor) == "Color3" then
 			lbl.TextColor3 = newTextColor
 			pillStroke.Color = newTextColor
@@ -594,13 +591,14 @@ function RealmUI.CreateWindow(config)
 	local pillUIWavesEnabled = (config.PillUIWaves == true)
 	local pillUIFPSEnabled = (config.PillUIFPS == true)
 
-	local loadingCfg = type(config.LoadingXUI) == "table" and config.LoadingXUI or {}
-	local loadingXUIEnabled = (config.LoadingXUI ~= false)
-		and ((config.LoadingXUI == true) or (loadingCfg.Enabled ~= false))
-	local loadingTitleText = hasText(config.LoadingTitle or config.loadingTitle or loadingCfg.Title)
-		and tostring(config.LoadingTitle or config.loadingTitle or loadingCfg.Title) or titleText
-	local loadingSubtitleText = hasText(config.LoadingSubtitle or config.loadingSubtitle or loadingCfg.Subtitle)
-		and tostring(config.LoadingSubtitle or config.loadingSubtitle or loadingCfg.Subtitle) or (subText or "Loading...")
+	-- Strict opt-in: only runs when LoadingXUI is true or { Enabled = true }
+	local loadingCfg = type(config.LoadingXUI) == "table" and config.LoadingXUI or nil
+	local loadingXUIEnabled = (config.LoadingXUI == true)
+		or (loadingCfg ~= nil and loadingCfg.Enabled == true)
+	local loadingTitleText = hasText(config.LoadingTitle or config.loadingTitle or (loadingCfg and loadingCfg.Title))
+		and tostring(config.LoadingTitle or config.loadingTitle or (loadingCfg and loadingCfg.Title)) or titleText
+	local loadingSubtitleText = hasText(config.LoadingSubtitle or config.loadingSubtitle or (loadingCfg and loadingCfg.Subtitle))
+		and tostring(config.LoadingSubtitle or config.loadingSubtitle or (loadingCfg and loadingCfg.Subtitle)) or (subText or "Loading...")
 
 	getProtectedParent(true)
 
@@ -616,6 +614,10 @@ function RealmUI.CreateWindow(config)
 	local blurStrength = math.clamp(tonumber(savedCfg.BlurSize) or 26, 8, 56)
 	local themeSoundsEnabled = (savedCfg.ThemeSounds ~= false)
 	local lastSoundVolume = math.clamp(tonumber(savedCfg.SoundVolume) or (Theme.SoundVolume or 0.45), 0.05, 1)
+	local streamerModeEnabled = (savedCfg.StreamerMode == true)
+
+	local originalTexts = setmetatable({}, { __mode = "k" })
+	local streamerConns = {}
 
 	local function persistSettings()
 		saveSettings({
@@ -623,7 +625,78 @@ function RealmUI.CreateWindow(config)
 			BlurSize = blurStrength,
 			ThemeSounds = themeSoundsEnabled,
 			SoundVolume = lastSoundVolume,
+			StreamerMode = streamerModeEnabled,
 		})
+	end
+
+	local function maskTextInstance(inst)
+		if not inst or not inst.Parent then return end
+		if not (inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox")) then return end
+		local txt = inst.Text
+		if type(txt) ~= "string" or #txt == 0 then return end
+
+		local matched = false
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if (plr.Name ~= "" and txt:find(plr.Name, 1, true))
+				or (plr.DisplayName ~= "" and txt:find(plr.DisplayName, 1, true)) then
+				matched = true
+				break
+			end
+		end
+
+		if matched then
+			if originalTexts[inst] == nil then
+				originalTexts[inst] = txt
+			end
+			local masked = txt
+			for _, plr in ipairs(Players:GetPlayers()) do
+				local replacement = (plr == LocalPlayer) and "Hidden" or "Player"
+				if plr.DisplayName ~= "" then
+					masked = masked:gsub(plr.DisplayName:gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1"), replacement)
+				end
+				if plr.Name ~= "" then
+					masked = masked:gsub(plr.Name:gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1"), replacement)
+				end
+			end
+			if inst.Text ~= masked then
+				inst.Text = masked
+			end
+		end
+	end
+
+	local function setStreamerMode(enabled)
+		streamerModeEnabled = enabled
+		for _, c in ipairs(streamerConns) do
+			pcall(function() c:Disconnect() end)
+		end
+		table.clear(streamerConns)
+
+		if enabled then
+			local roots = { CoreGui, LocalPlayer:FindFirstChildOfClass("PlayerGui"), workspace }
+			for _, root in ipairs(roots) do
+				if root then
+					for _, d in ipairs(root:GetDescendants()) do
+						pcall(maskTextInstance, d)
+					end
+					table.insert(streamerConns, root.DescendantAdded:Connect(function(d)
+						task.defer(function()
+							if streamerModeEnabled then
+								pcall(maskTextInstance, d)
+							end
+						end)
+					end))
+				end
+			end
+		else
+			for inst, orig in pairs(originalTexts) do
+				pcall(function()
+					if inst and inst.Parent then
+						inst.Text = orig
+					end
+				end)
+			end
+			table.clear(originalTexts)
+		end
 	end
 
 	-- Strong Focused Blur
@@ -718,6 +791,7 @@ function RealmUI.CreateWindow(config)
 	ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	ScreenGui.Destroying:Connect(function()
 		pcall(function()
+			setStreamerMode(false)
 			if blurEffect and blurEffect.Parent then blurEffect:Destroy() end
 			if themeSound and themeSound.Parent then themeSound:Destroy() end
 		end)
@@ -800,7 +874,6 @@ function RealmUI.CreateWindow(config)
 
 	local WavesStatsFrame, StatsFrame = nil, nil
 
-	-- Smooth themed loading screen on every execution
 	local function runLoader(afterDone)
 		local MainFrame = Instance.new("Frame")
 		MainFrame.Size = UDim2.new(1, 0, 1, 0)
@@ -902,6 +975,9 @@ function RealmUI.CreateWindow(config)
 		openWindow()
 		if WavesStatsFrame then WavesStatsFrame.Visible = true end
 		if StatsFrame then StatsFrame.Visible = true end
+		if streamerModeEnabled then
+			task.defer(function() setStreamerMode(true) end)
+		end
 	end
 
 	if loadingXUIEnabled then
@@ -1043,7 +1119,6 @@ function RealmUI.CreateWindow(config)
 	MinBtn.Parent = HeaderStrip
 	Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 7)
 
-	-- Slightly smaller Settings icon moved further left for clear spacing
 	local SettingsBtn = Instance.new("ImageButton")
 	SettingsBtn.Size = UDim2.new(0, 20, 0, 20)
 	SettingsBtn.Position = UDim2.new(1, -104, 0.5, -10)
@@ -1137,7 +1212,7 @@ function RealmUI.CreateWindow(config)
 		AvatarImg.Parent = ProfileCard
 		Instance.new("UICorner", AvatarImg).CornerRadius = UDim.new(1, 0)
 
-		if isAnonymous then
+		if isAnonymous or streamerModeEnabled then
 			AvatarImg.Image = LucideIcons.user
 		else
 			task.spawn(function()
@@ -1149,7 +1224,7 @@ function RealmUI.CreateWindow(config)
 		NameLbl.Size = UDim2.new(1, -44, 0, 15)
 		NameLbl.Position = UDim2.new(0, 42, 0, 8)
 		NameLbl.BackgroundTransparency = 1
-		NameLbl.Text = isAnonymous and "Anonymous" or LocalPlayer.Name
+		NameLbl.Text = (isAnonymous or streamerModeEnabled) and "Hidden" or LocalPlayer.Name
 		NameLbl.TextColor3 = Theme.Text
 		NameLbl.TextSize = 10
 		NameLbl.Font = Enum.Font.GothamBold
@@ -1162,7 +1237,7 @@ function RealmUI.CreateWindow(config)
 		HandleLbl.Size = UDim2.new(1, -44, 0, 13)
 		HandleLbl.Position = UDim2.new(0, 42, 0, 24)
 		HandleLbl.BackgroundTransparency = 1
-		HandleLbl.Text = isAnonymous and "Hidden" or ("@" .. LocalPlayer.Name)
+		HandleLbl.Text = (isAnonymous or streamerModeEnabled) and "Streamer Mode" or ("@" .. LocalPlayer.Name)
 		HandleLbl.TextColor3 = Theme.Muted
 		HandleLbl.TextSize = 8.5
 		HandleLbl.Font = Enum.Font.GothamMedium
@@ -1246,7 +1321,7 @@ function RealmUI.CreateWindow(config)
 	SettingsTitle.Parent = SettingsHeader
 
 	local SettingsCard = Instance.new("Frame")
-	SettingsCard.Size = UDim2.new(1, -16, 0, 184)
+	SettingsCard.Size = UDim2.new(1, -16, 0, 222)
 	SettingsCard.Position = UDim2.new(0, 8, 0, 46)
 	SettingsCard.BackgroundColor3 = Theme.Surface
 	SettingsCard.ZIndex = 6
@@ -1420,9 +1495,14 @@ function RealmUI.CreateWindow(config)
 		end
 	end)
 
+	local setStreamerToggleUI = makeSettingsToggle(158, "Streamer Mode", "Hide your & server names in CoreGui/leaderboard", streamerModeEnabled, function(val)
+		setStreamerMode(val)
+		persistSettings()
+	end)
+
 	local ResetCfgBtn = Instance.new("TextButton")
 	ResetCfgBtn.Size = UDim2.new(1, -20, 0, 22)
-	ResetCfgBtn.Position = UDim2.new(0, 10, 0, 158)
+	ResetCfgBtn.Position = UDim2.new(0, 10, 0, 196)
 	ResetCfgBtn.BackgroundColor3 = Theme.SurfaceAlt
 	ResetCfgBtn.Text = "Reset Saved Settings"
 	ResetCfgBtn.TextColor3 = Theme.Text
@@ -1438,9 +1518,12 @@ function RealmUI.CreateWindow(config)
 		blurStrength = 26
 		themeSoundsEnabled = true
 		lastSoundVolume = Theme.SoundVolume or 0.45
+		streamerModeEnabled = false
 		persistSettings()
 		setBlurToggleUI(true)
 		setSoundToggleUI(true)
+		setStreamerToggleUI(false)
+		setStreamerMode(false)
 		setFocusedBlur(true, false)
 		setThemeSoundActive(true, false)
 	end)
@@ -1629,7 +1712,7 @@ function RealmUI.CreateWindow(config)
 		InfoLbl.Size = UDim2.new(1, -16, 0, 32)
 		InfoLbl.Position = UDim2.new(0, 8, 0, 6)
 		InfoLbl.BackgroundTransparency = 1
-		InfoLbl.Text = LocalPlayer.DisplayName .. " • " .. execName .. "\n" .. gameName
+		InfoLbl.Text = (streamerModeEnabled and "Hidden" or LocalPlayer.DisplayName) .. " • " .. execName .. "\n" .. gameName
 		InfoLbl.TextColor3 = Theme.Text
 		InfoLbl.TextSize = 9.5
 		InfoLbl.Font = Enum.Font.GothamMedium
@@ -1734,7 +1817,9 @@ function RealmUI.CreateWindow(config)
 		Instance.new("UICorner", RightHeadshot).CornerRadius = UDim.new(1, 0)
 		task.spawn(function()
 			pcall(function()
-				RightHeadshot.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", LocalPlayer.UserId)
+				if not streamerModeEnabled then
+					RightHeadshot.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", LocalPlayer.UserId)
+				end
 			end)
 		end)
 
@@ -1795,9 +1880,7 @@ function RealmUI.CreateWindow(config)
 			if PingCardLbl then PingCardLbl.Text = "Ping " .. ping .. " ms" end
 			if PlrCardLbl then PlrCardLbl.Text = "Players " .. plrCount end
 
-			if RadarDot then
-				RadarDot.BackgroundColor3 = currentRadarColor
-			end
+			if RadarDot then RadarDot.BackgroundColor3 = currentRadarColor end
 
 			if waveBar1 and waveBar2 and waveBar3 then
 				local t = os.clock() * 4.5
