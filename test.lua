@@ -1,4 +1,4 @@
---// RealmUI Module (Full Restore Reset, Draggable Circle + Tilted White Roblox Icon, Instant Join Mask, Chat Revert Guard + /clear)
+--// RealmUI Module (No Self-Chat Wipe, BubbleChat Preserved, Real /clear History Wipe, Instant Join Mask)
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
@@ -706,43 +706,53 @@ function RealmUI.CreateWindow(config)
 		return masked
 	end
 
+	-- True local /clear: wipes chat history rows only (never touches BubbleChat)
 	local function clearChatHistory()
 		if clearingChatNow then return end
 		clearingChatNow = true
-		pcall(function()
-			StarterGui:SetCore("ChatMakeSystemMessage", { Text = string.rep("\n", 45) })
-		end)
+
 		for _, root in ipairs({ CoreGui, LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui") }) do
 			if root then
 				for _, d in ipairs(root:GetDescendants()) do
-					local nameLower = d.Name:lower()
 					local pathLower = d:GetFullName():lower()
-					local isChatArea = pathLower:find("experiencechat", 1, true) ~= nil
+					local isChatHistoryContainer = pathLower:find("experiencechat", 1, true) ~= nil
 						or pathLower:find("textchat", 1, true) ~= nil
 						or pathLower:find("chat.frame", 1, true) ~= nil
-						or nameLower:find("chatmessage", 1, true) ~= nil
-						or nameLower:find("bubblechat", 1, true) ~= nil
-					if isChatArea then
-						if d:IsA("TextLabel") or d:IsA("TextButton") then
-							if nameLower:find("message", 1, true) or nameLower:find("body", 1, true) or nameLower:find("text", 1, true) then
-								if originalTexts[d] == nil then originalTexts[d] = d.Text end
-								d.Text = ""
+					local isBubble = pathLower:find("bubblechat", 1, true) ~= nil or d.Name:lower():find("bubble", 1, true) ~= nil
+					if isChatHistoryContainer and not isBubble then
+						if d:IsA("ScrollingFrame") then
+							for _, child in ipairs(d:GetChildren()) do
+								if child:IsA("Frame") or child:IsA("TextLabel") or child:IsA("TextButton") then
+									local cName = child.Name:lower()
+									if cName:find("message", 1, true) or cName:find("msg", 1, true) or child:IsA("Frame") then
+										pcall(function() child:Destroy() end)
+									end
+								end
 							end
-						elseif d:IsA("Frame") and (nameLower:find("message", 1, true) or nameLower:find("bubble", 1, true)) then
-							d.Visible = false
+							d.CanvasSize = UDim2.new(0, 0, 0, 0)
 						end
 					end
 				end
 			end
 		end
-		task.delay(0.15, function() clearingChatNow = false end)
+
+		pcall(function()
+			StarterGui:SetCore("ChatMakeSystemMessage", { Text = "[/clear] Chat history cleared." })
+		end)
+
+		task.delay(0.2, function() clearingChatNow = false end)
 	end
 
-	local function handleChatRevertCheck(text)
-		if not streamerModeEnabled or not hasText(text) then return end
-		if textContainsAnyPlayerName(text) then
-			task.defer(clearChatHistory)
+	local function isBubbleGui(inst)
+		local cur = inst
+		while cur and cur ~= game do
+			local n = cur.Name:lower()
+			if n:find("bubble", 1, true) or n:find("chatadorn", 1, true) then
+				return true
+			end
+			cur = cur.Parent
 		end
+		return false
 	end
 
 	if LocalPlayer then
@@ -784,6 +794,7 @@ function RealmUI.CreateWindow(config)
 			maskHumanoidNametag(inst)
 			return
 		end
+		if isBubbleGui(inst) then return end
 		if inst:IsA("BillboardGui") or inst:IsA("SurfaceGui") then
 			local adornee = inst.Adornee
 			local ancestorModel = inst:FindFirstAncestorOfClass("Model")
@@ -816,11 +827,6 @@ function RealmUI.CreateWindow(config)
 		if originalTexts[inst] == nil then originalTexts[inst] = txt end
 		local masked = maskPlayerNamesInString(txt)
 		if inst.Text ~= masked then inst.Text = masked end
-
-		local pathLower = inst:GetFullName():lower()
-		if pathLower:find("experiencechat", 1, true) or pathLower:find("textchat", 1, true) or pathLower:find("chat", 1, true) then
-			task.defer(clearChatHistory)
-		end
 	end
 
 	local function maskImageInstance(inst)
@@ -890,7 +896,6 @@ function RealmUI.CreateWindow(config)
 		table.clear(guardedInstances)
 
 		if enabled then
-			pcall(clearChatHistory)
 			local roots = { CoreGui, LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui"), workspace }
 			for _, root in ipairs(roots) do
 				if root then
@@ -903,24 +908,11 @@ function RealmUI.CreateWindow(config)
 				end
 			end
 
-			-- Monitor TextChatService for any reverted original username/nickname
-			pcall(function()
-				table.insert(streamerConns, TextChatService.MessageReceived:Connect(function(msg)
-					if not streamerModeEnabled or not msg then return end
-					local src = msg.TextSource and msg.TextSource.Name or ""
-					local txt = msg.Text or ""
-					if textContainsAnyPlayerName(src) or textContainsAnyPlayerName(txt) then
-						task.defer(clearChatHistory)
-					end
-				end))
-			end)
-
-			-- Instant join masking
+			-- Instant join masking (does NOT wipe chat when you send a message)
 			table.insert(streamerConns, Players.PlayerAdded:Connect(function(plr)
 				registerPlayerNames(plr)
 				if streamerModeEnabled then
 					sweepAllForStreamer()
-					clearChatHistory()
 				end
 				table.insert(streamerConns, plr.CharacterAdded:Connect(function(char)
 					if streamerModeEnabled then
@@ -1770,7 +1762,7 @@ function RealmUI.CreateWindow(config)
 		end
 	end)
 
-	local setStreamerToggleUI = makeSettingsToggle(158, "Streamer Mode", "Instant join mask, /clear guard, ID 1", streamerModeEnabled, function(val)
+	local setStreamerToggleUI = makeSettingsToggle(158, "Streamer Mode", "Instant join mask, /clear cmd, ID 1", streamerModeEnabled, function(val)
 		setStreamerMode(val)
 		persistSettings()
 	end)
