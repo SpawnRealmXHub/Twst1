@@ -1,4 +1,4 @@
---// RealmUI Module (No Self-Chat Wipe, BubbleChat Preserved, Real /clear History Wipe, Instant Join Mask)
+--// RealmUI Module (No Self-Chat Wipe, BubbleChat Preserved, Real /clear History Wipe, Instant Join Mask, Screen-Hit Drag, Studio Icon)
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
@@ -36,7 +36,7 @@ local LucideIcons = {
 }
 
 local MUGSHOT_ASSET = "rbxthumb://type=AvatarHeadShot&id=1&w=150&h=150"
-local ROBLOX_WHITE_ICON = "rbxassetid://7641125882"
+local STUDIO_ICON = "rbxassetid://11570895459"
 
 local Themes = {
 	Default = {
@@ -235,97 +235,102 @@ local function playSound(soundId, enabled, volume)
 	end)
 end
 
-local function createDragController(object, extraHandles, onTap)
+-- Screen-hit drag controller: immune to child TextLabel/ImageLabel/UIListLayout blocking & snap-back fights
+local function attachDrag(object, onTap, extraHandles)
 	local dragging = false
-	local movedPastThreshold = false
+	local moved = false
 	local activeInput = nil
-	local dragStart = nil
-	local startPos = nil
-	local goalPos = object.Position
+	local dragStart = Vector2.zero
+	local startAbsPos = Vector2.zero
+	local activeTween = nil
 
-	local function beginDrag(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			activeInput = input
-			dragging = true
-			movedPastThreshold = false
-			dragStart = input.Position
-			startPos = object.Position
-			goalPos = startPos
+	local function pointInside(pos2D)
+		if not object or not object.Parent or not object.Visible then return false end
+		local targets = { object }
+		if type(extraHandles) == "table" then
+			for _, h in ipairs(extraHandles) do
+				if h then table.insert(targets, h) end
+			end
 		end
-	end
-
-	local function finishDrag(input)
-		if activeInput and input == activeInput then
-			local wasTap = dragging and (not movedPastThreshold)
-			dragging = false
-			activeInput = nil
-			if wasTap and onTap then task.defer(onTap) end
+		for _, t in ipairs(targets) do
+			if t and t.Parent then
+				local ap = t.AbsolutePosition
+				local as = t.AbsoluteSize
+				if pos2D.X >= ap.X and pos2D.X <= ap.X + as.X
+					and pos2D.Y >= ap.Y and pos2D.Y <= ap.Y + as.Y then
+					return true
+				end
+			end
 		end
+		return false
 	end
 
-	local function attachHandle(handle)
-		if not handle then return end
-		handle.InputBegan:Connect(beginDrag)
-		handle.InputEnded:Connect(finishDrag)
+	local function toScreenGuiPos(absX, absY)
+		local anchor = object.AnchorPoint
+		return UDim2.new(
+			0,
+			absX + object.AbsoluteSize.X * anchor.X,
+			0,
+			absY + object.AbsoluteSize.Y * anchor.Y
+		)
 	end
 
-	attachHandle(object)
-	if type(extraHandles) == "table" then
-		for _, h in ipairs(extraHandles) do attachHandle(h) end
-	end
-
-	UserInputService.InputEnded:Connect(finishDrag)
-
-	UserInputService.InputChanged:Connect(function(input)
-		if dragging and activeInput and input == activeInput then
-			local delta = input.Position - dragStart
-			if delta.Magnitude > 6 then movedPastThreshold = true end
-			goalPos = UDim2.new(
-				startPos.X.Scale,
-				startPos.X.Offset + delta.X,
-				startPos.Y.Scale,
-				startPos.Y.Offset + delta.Y
-			)
+	UserInputService.InputBegan:Connect(function(input)
+		if dragging then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
 		end
+		local pos2D = Vector2.new(input.Position.X, input.Position.Y)
+		if not pointInside(pos2D) then return end
+
+		activeInput = input
+		dragging = true
+		moved = false
+		dragStart = pos2D
+		startAbsPos = object.AbsolutePosition
+		if activeTween then activeTween:Cancel() end
 	end)
 
-	local conn
-	conn = RunService.RenderStepped:Connect(function(dt)
-		local ok = pcall(function()
-			if not object or not object.Parent then error("disposed") end
-			if dragging or (object.Position - goalPos).Magnitude > 0.5 then
-				local alpha = math.clamp(dt * 20, 0, 1)
-				local cur = object.Position
-				object.Position = UDim2.new(
-					cur.X.Scale + (goalPos.X.Scale - cur.X.Scale) * alpha,
-					cur.X.Offset + (goalPos.X.Offset - cur.X.Offset) * alpha,
-					cur.Y.Scale + (goalPos.Y.Scale - cur.Y.Scale) * alpha,
-					cur.Y.Offset + (goalPos.Y.Offset - cur.Y.Offset) * alpha
-				)
-			end
-		end)
-		if not ok and conn then conn:Disconnect() end
+	UserInputService.InputChanged:Connect(function(input)
+		if not dragging or input ~= activeInput then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		local pos2D = Vector2.new(input.Position.X, input.Position.Y)
+		local delta = pos2D - dragStart
+		if delta.Magnitude > 6 then moved = true end
+		object.Position = toScreenGuiPos(startAbsPos.X + delta.X, startAbsPos.Y + delta.Y)
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if not dragging or input ~= activeInput then return end
+		local wasTap = not moved
+		dragging = false
+		activeInput = nil
+		if wasTap and onTap then
+			task.defer(onTap)
+		end
 	end)
 
 	return function(newPos, animate)
 		dragging = false
 		activeInput = nil
-		movedPastThreshold = false
-		goalPos = newPos
-		if object and object.Parent then
-			if animate then
-				TweenService:Create(object, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-					Position = newPos,
-				}):Play()
-			else
-				object.Position = newPos
-			end
+		moved = false
+		if activeTween then activeTween:Cancel() end
+		if not object or not object.Parent then return end
+		if animate then
+			activeTween = TweenService:Create(object, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+				Position = newPos,
+			})
+			activeTween:Play()
+		else
+			object.Position = newPos
 		end
 	end
 end
 
 local function makeDraggable(handle, object)
-	return createDragController(object, { handle }, nil)
+	return attachDrag(object, nil, { handle })
 end
 
 local function attachDualMovingBorders(target, theme, thickness)
@@ -908,12 +913,9 @@ function RealmUI.CreateWindow(config)
 				end
 			end
 
-			-- Instant join masking (does NOT wipe chat when you send a message)
 			table.insert(streamerConns, Players.PlayerAdded:Connect(function(plr)
 				registerPlayerNames(plr)
-				if streamerModeEnabled then
-					sweepAllForStreamer()
-				end
+				if streamerModeEnabled then sweepAllForStreamer() end
 				table.insert(streamerConns, plr.CharacterAdded:Connect(function(char)
 					if streamerModeEnabled then
 						local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
@@ -964,7 +966,7 @@ function RealmUI.CreateWindow(config)
 		if onStreamerStateChanged then pcall(onStreamerStateChanged, enabled) end
 	end
 
-	-- Strong Focused Blur
+	-- Focused Blur
 	local blurEffect = Lighting:FindFirstChild("SR_FocusedBlur")
 	if not blurEffect then
 		blurEffect = Instance.new("BlurEffect")
@@ -984,7 +986,7 @@ function RealmUI.CreateWindow(config)
 		end
 	end
 
-	-- Theme background audio (pause/resume without resetting to 0)
+	-- Theme background audio
 	local themeSound = nil
 	local soundTween = nil
 	local soundFadeToken = 0
@@ -1077,7 +1079,7 @@ function RealmUI.CreateWindow(config)
 	attachDualMovingBorders(Main, Theme, 2.5)
 	attachThemeDecor(Main, Theme, 2)
 
-	-- Circle button: draggable + tap to reopen, tilted white Roblox icon (no big box)
+	-- Circle button: draggable + tap to reopen, Roblox Studio icon
 	local ToggleBtnOuter = Instance.new("Frame")
 	ToggleBtnOuter.Name = "ToggleBtnOuter"
 	ToggleBtnOuter.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -1095,12 +1097,12 @@ function RealmUI.CreateWindow(config)
 
 	local ToggleIcon = Instance.new("ImageLabel")
 	ToggleIcon.AnchorPoint = Vector2.new(0.5, 0.5)
-	ToggleIcon.Size = UDim2.new(0, 22, 0, 22)
+	ToggleIcon.Size = UDim2.new(0, 26, 0, 26)
 	ToggleIcon.Position = UDim2.new(0.5, 0, 0.5, 0)
-	ToggleIcon.Rotation = -12
+	ToggleIcon.Rotation = 0
 	ToggleIcon.BackgroundTransparency = 1
-	ToggleIcon.Image = ROBLOX_WHITE_ICON
-	ToggleIcon.ImageColor3 = Color3.fromRGB(255, 255, 255)
+	ToggleIcon.Image = STUDIO_ICON
+	ToggleIcon.ImageColor3 = Color3.fromRGB(77, 166, 255)
 	ToggleIcon.ScaleType = Enum.ScaleType.Fit
 	ToggleIcon.ZIndex = 61
 	ToggleIcon.Parent = ToggleBtnOuter
@@ -1124,7 +1126,7 @@ function RealmUI.CreateWindow(config)
 		setThemeSoundActive(true, false)
 	end
 
-	local setTogglePos = createDragController(ToggleBtnOuter, { ToggleIcon }, openWindow)
+	local setTogglePos = attachDrag(ToggleBtnOuter, openWindow, { ToggleIcon })
 	table.insert(positionResetters, function(animate)
 		setTogglePos(UDim2.new(0.5, 0, 0.5, 0), animate)
 	end)
@@ -1396,7 +1398,6 @@ function RealmUI.CreateWindow(config)
 		tw:Play()
 		tw.Completed:Wait()
 		Main.Visible = false
-		setTogglePos(UDim2.new(0.5, 0, 0.5, 0), false)
 		ToggleBtnOuter.Visible = true
 	end)
 
@@ -1995,14 +1996,15 @@ function RealmUI.CreateWindow(config)
 			}):Play()
 		end
 
-		WavesStatsFrame.MouseButton1Click:Connect(function() setExpanded(not expanded) end)
+		local setWavesPos = attachDrag(WavesStatsFrame, function()
+			setExpanded(not expanded)
+		end)
 		RestoreBtn.MouseButton1Click:Connect(function()
 			setExpanded(false)
 			resetAllPositions(false)
 			openWindow()
 		end)
 
-		local setWavesPos = makeDraggable(WavesStatsFrame, WavesStatsFrame)
 		table.insert(positionResetters, function(animate) setWavesPos(UDim2.new(0.5, -103, 0, 8), animate) end)
 	end
 
@@ -2073,7 +2075,7 @@ function RealmUI.CreateWindow(config)
 		PingLabel = makeBadge("0 MS")
 		FpsLabel = makeBadge("60 FPS")
 		PlayersLabel = makeBadge("1 PLR")
-		local setStatsPos = makeDraggable(StatsFrame, StatsFrame)
+		local setStatsPos = attachDrag(StatsFrame, nil)
 		table.insert(positionResetters, function(animate) setStatsPos(UDim2.new(1, -248, 0, 8), animate) end)
 	end
 
