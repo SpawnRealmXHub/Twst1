@@ -1,4 +1,4 @@
---// RealmUI Module (Window-Only Theme + Silent FPS Radar + 10x Christmas Theme + Fixed Borders & Pills)
+--// RealmUI Module (Window-Only Theme + Infinity & Christmas Themes + Full Reset + Header Drag Fix)
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
@@ -24,6 +24,7 @@ local LucideIcons = {
 	["shield"] = "rbxassetid://10709791437",
 	["realm"] = "rbxassetid://104743041312277",
 	["realmicon"] = "rbxassetid://104743041312277",
+	["infinity"] = "rbxassetid://10734950309",
 	["zap"] = "rbxassetid://10735034606",
 	["cpu"] = "rbxassetid://10734885834",
 	["sparkles"] = "rbxassetid://10735016335",
@@ -50,27 +51,51 @@ local Themes = {
 		ToggleThumbOn = Color3.fromRGB(0, 0, 0),
 		IconTint = Color3.fromRGB(255, 255, 255),
 		SnowEnabled = false,
+		Style = "Default",
+	},
+	Infinity = {
+		Shell = Color3.fromRGB(11, 16, 38),
+		Rail = Color3.fromRGB(15, 22, 52),
+		Surface = Color3.fromRGB(24, 34, 78),
+		SurfaceAlt = Color3.fromRGB(76, 52, 168),
+		GradA = Color3.fromRGB(26, 46, 112),
+		GradB = Color3.fromRGB(12, 14, 34),
+		Accent = Color3.fromRGB(130, 175, 255),
+		AccentSoft = Color3.fromRGB(185, 215, 255),
+		Border = Color3.fromRGB(155, 205, 255),
+		LineA = Color3.fromRGB(96, 165, 250),
+		LineB = Color3.fromRGB(167, 139, 250),
+		LineC = Color3.fromRGB(224, 242, 254),
+		Text = Color3.fromRGB(244, 248, 255),
+		Muted = Color3.fromRGB(162, 184, 226),
+		ToggleOn = Color3.fromRGB(129, 140, 248),
+		ToggleOff = Color3.fromRGB(22, 30, 64),
+		ToggleThumbOn = Color3.fromRGB(255, 255, 255),
+		IconTint = Color3.fromRGB(196, 224, 255),
+		SnowEnabled = false,
+		Style = "Infinity",
 	},
 	Christmas = {
-		Shell = Color3.fromRGB(7, 17, 15),
-		Rail = Color3.fromRGB(10, 25, 21),
-		Surface = Color3.fromRGB(16, 36, 30),
-		SurfaceAlt = Color3.fromRGB(44, 15, 21),
-		GradA = Color3.fromRGB(14, 48, 36),
-		GradB = Color3.fromRGB(28, 8, 14),
-		Accent = Color3.fromRGB(255, 224, 130),
-		AccentSoft = Color3.fromRGB(196, 242, 224),
-		Border = Color3.fromRGB(255, 238, 196),
-		LineA = Color3.fromRGB(255, 59, 77),
-		LineB = Color3.fromRGB(46, 232, 132),
-		LineC = Color3.fromRGB(255, 214, 102),
-		Text = Color3.fromRGB(246, 252, 249),
-		Muted = Color3.fromRGB(174, 214, 198),
-		ToggleOn = Color3.fromRGB(46, 232, 132),
-		ToggleOff = Color3.fromRGB(54, 18, 25),
-		ToggleThumbOn = Color3.fromRGB(7, 17, 15),
-		IconTint = Color3.fromRGB(255, 238, 196),
+		Shell = Color3.fromRGB(8, 26, 21),
+		Rail = Color3.fromRGB(11, 36, 29),
+		Surface = Color3.fromRGB(15, 49, 39),
+		SurfaceAlt = Color3.fromRGB(128, 24, 34),
+		GradA = Color3.fromRGB(16, 62, 48),
+		GradB = Color3.fromRGB(48, 10, 16),
+		Accent = Color3.fromRGB(255, 212, 102),
+		AccentSoft = Color3.fromRGB(214, 245, 228),
+		Border = Color3.fromRGB(255, 228, 152),
+		LineA = Color3.fromRGB(239, 68, 68),
+		LineB = Color3.fromRGB(34, 197, 94),
+		LineC = Color3.fromRGB(250, 204, 21),
+		Text = Color3.fromRGB(248, 252, 249),
+		Muted = Color3.fromRGB(182, 219, 201),
+		ToggleOn = Color3.fromRGB(220, 38, 38),
+		ToggleOff = Color3.fromRGB(16, 52, 41),
+		ToggleThumbOn = Color3.fromRGB(255, 244, 214),
+		IconTint = Color3.fromRGB(255, 232, 166),
 		SnowEnabled = true,
+		Style = "Christmas",
 	},
 }
 
@@ -230,13 +255,14 @@ local function makeDraggable(handle, object)
 		end
 	end)
 
-	return function(newPos)
+	return function(newPos, animate)
 		goalPos = newPos
-		object.Position = newPos
+		if not animate then
+			object.Position = newPos
+		end
 	end
 end
 
--- Safe RenderStepped dual border rotation (avoids task.spawn tween errors)
 local function attachDualMovingBorders(target, theme, thickness)
 	if not target then return end
 
@@ -300,44 +326,87 @@ local function attachDualMovingBorders(target, theme, thickness)
 	return strokeA, strokeB
 end
 
-local function attachHolidaySnow(parentFrame, zIndex)
-	local snowHolder = Instance.new("Frame")
-	snowHolder.Name = "HolidaySnow"
-	snowHolder.Size = UDim2.new(1, 0, 1, 0)
-	snowHolder.BackgroundTransparency = 1
-	snowHolder.ClipsDescendants = true
-	snowHolder.ZIndex = zIndex or 2
-	snowHolder.Parent = parentFrame
+local function attachThemeDecor(parentFrame, theme, zIndex)
+	local decor = Instance.new("Frame")
+	decor.Name = "ThemeDecor"
+	decor.Size = UDim2.new(1, 0, 1, 0)
+	decor.BackgroundTransparency = 1
+	decor.ClipsDescendants = true
+	decor.ZIndex = zIndex or 2
+	decor.Parent = parentFrame
 
-	local rng = Random.new()
-	for i = 1, 14 do
-		local flake = Instance.new("Frame")
-		local size = rng:NextInteger(2, 4)
-		flake.Size = UDim2.new(0, size, 0, size)
-		flake.Position = UDim2.new(rng:NextNumber(0.02, 0.98), 0, rng:NextNumber(-0.2, 0.9), 0)
-		flake.BackgroundColor3 = (i % 4 == 0) and Color3.fromRGB(255, 224, 130) or Color3.fromRGB(240, 250, 255)
-		flake.BackgroundTransparency = rng:NextNumber(0.25, 0.65)
-		flake.BorderSizePixel = 0
-		flake.ZIndex = snowHolder.ZIndex
-		flake.Parent = snowHolder
-		Instance.new("UICorner", flake).CornerRadius = UDim.new(1, 0)
+	if theme.Style == "Infinity" then
+		local mark = Instance.new("TextLabel")
+		mark.Size = UDim2.new(0, 220, 0, 110)
+		mark.AnchorPoint = Vector2.new(0.5, 0.5)
+		mark.Position = UDim2.new(0.68, 0, 0.55, 0)
+		mark.BackgroundTransparency = 1
+		mark.Text = "∞"
+		mark.TextColor3 = Color3.fromRGB(130, 185, 255)
+		mark.TextTransparency = 0.88
+		mark.TextSize = 96
+		mark.Font = Enum.Font.GothamBold
+		mark.ZIndex = decor.ZIndex
+		mark.Parent = decor
+	elseif theme.Style == "Christmas" then
+		local bl = Instance.new("TextLabel")
+		bl.Size = UDim2.new(0, 66, 0, 24)
+		bl.Position = UDim2.new(0, 6, 1, -28)
+		bl.BackgroundColor3 = Color3.fromRGB(18, 64, 46)
+		bl.BackgroundTransparency = 0.35
+		bl.Text = "🎄 ✨"
+		bl.TextColor3 = Color3.fromRGB(255, 232, 166)
+		bl.TextSize = 11
+		bl.Font = Enum.Font.GothamBold
+		bl.ZIndex = decor.ZIndex + 1
+		bl.Parent = decor
+		Instance.new("UICorner", bl).CornerRadius = UDim.new(1, 0)
 
-		task.spawn(function()
-			task.wait(rng:NextNumber(0, 1.5))
-			while flake and flake.Parent do
-				local startX = rng:NextNumber(0.02, 0.98)
-				local driftX = math.clamp(startX + rng:NextNumber(-0.08, 0.08), 0.02, 0.98)
-				local dur = rng:NextNumber(3.4, 6.2)
-				flake.Position = UDim2.new(startX, 0, -0.06, 0)
-				flake.BackgroundTransparency = rng:NextNumber(0.25, 0.6)
-				local tw = TweenService:Create(flake, TweenInfo.new(dur, Enum.EasingStyle.Linear), {
-					Position = UDim2.new(driftX, 0, 1.06, 0),
-					BackgroundTransparency = 0.92,
-				})
-				tw:Play()
-				tw.Completed:Wait()
-			end
-		end)
+		local tr = Instance.new("TextLabel")
+		tr.Size = UDim2.new(0, 62, 0, 22)
+		tr.Position = UDim2.new(1, -68, 0, 6)
+		tr.BackgroundColor3 = Color3.fromRGB(120, 24, 34)
+		tr.BackgroundTransparency = 0.35
+		tr.Text = "❄️ 🎁"
+		tr.TextColor3 = Color3.fromRGB(255, 240, 200)
+		tr.TextSize = 10
+		tr.Font = Enum.Font.GothamBold
+		tr.ZIndex = decor.ZIndex + 1
+		tr.Parent = decor
+		Instance.new("UICorner", tr).CornerRadius = UDim.new(1, 0)
+	end
+
+	if theme.SnowEnabled then
+		local rng = Random.new()
+		for i = 1, 14 do
+			local flake = Instance.new("Frame")
+			local size = rng:NextInteger(2, 4)
+			flake.Size = UDim2.new(0, size, 0, size)
+			flake.Position = UDim2.new(rng:NextNumber(0.02, 0.98), 0, rng:NextNumber(-0.2, 0.9), 0)
+			flake.BackgroundColor3 = (i % 4 == 0) and Color3.fromRGB(255, 224, 130) or Color3.fromRGB(240, 250, 255)
+			flake.BackgroundTransparency = rng:NextNumber(0.25, 0.65)
+			flake.BorderSizePixel = 0
+			flake.ZIndex = decor.ZIndex
+			flake.Parent = decor
+			Instance.new("UICorner", flake).CornerRadius = UDim.new(1, 0)
+
+			task.spawn(function()
+				task.wait(rng:NextNumber(0, 1.5))
+				while flake and flake.Parent do
+					local startX = rng:NextNumber(0.02, 0.98)
+					local driftX = math.clamp(startX + rng:NextNumber(-0.08, 0.08), 0.02, 0.98)
+					local dur = rng:NextNumber(3.4, 6.2)
+					flake.Position = UDim2.new(startX, 0, -0.06, 0)
+					flake.BackgroundTransparency = rng:NextNumber(0.25, 0.6)
+					local tw = TweenService:Create(flake, TweenInfo.new(dur, Enum.EasingStyle.Linear), {
+						Position = UDim2.new(driftX, 0, 1.06, 0),
+						BackgroundTransparency = 0.92,
+					})
+					tw:Play()
+					tw.Completed:Wait()
+				end
+			end)
+		end
 	end
 end
 
@@ -368,6 +437,13 @@ function RealmUI.CreateWindow(config)
 
 	local window = {}
 	local searchFilterCallback = nil
+	local positionResetters = {}
+
+	local function resetAllPositions(animate)
+		for _, fn in ipairs(positionResetters) do
+			pcall(fn, animate)
+		end
+	end
 
 	local ScreenGui = Instance.new("ScreenGui")
 	ScreenGui.Name = "SR_MainGui"
@@ -397,10 +473,7 @@ function RealmUI.CreateWindow(config)
 	MainGrad.Rotation = 135
 	MainGrad.Parent = Main
 	attachDualMovingBorders(Main, Theme, 2.5)
-
-	if Theme.SnowEnabled then
-		attachHolidaySnow(Main, 2)
-	end
+	attachThemeDecor(Main, Theme, 2)
 
 	local ToggleBtnOuter = Instance.new("Frame")
 	ToggleBtnOuter.Name = "ToggleBtnOuter"
@@ -429,11 +502,17 @@ function RealmUI.CreateWindow(config)
 
 	local setTogglePos = makeDraggable(ToggleBtnOuter, ToggleBtnOuter)
 	makeDraggable(ToggleBtn, ToggleBtnOuter)
+	table.insert(positionResetters, function(animate)
+		setTogglePos(UDim2.new(0.5, 0, 0.5, 0), animate)
+	end)
+
+	local setMainPos = nil
 
 	local function openWindow()
 		playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
 		ToggleBtnOuter.Visible = false
 		Main.Visible = true
+		if setMainPos then setMainPos(UDim2.new(0.5, 0, 0.5, 0), false) end
 		Main.Size = UDim2.new(0, 0, 0, 0)
 		Main.Position = UDim2.new(0.5, 0, 0.5, 0)
 		Main.BackgroundTransparency = 1
@@ -465,10 +544,7 @@ function RealmUI.CreateWindow(config)
 		Container.Parent = MainFrame
 		Instance.new("UICorner", Container).CornerRadius = UDim.new(0, 14)
 		attachDualMovingBorders(Container, Theme, 2.2)
-
-		if Theme.SnowEnabled then
-			attachHolidaySnow(Container, 101)
-		end
+		attachThemeDecor(Container, Theme, 101)
 
 		local HubTitle = Instance.new("TextLabel")
 		HubTitle.Size = UDim2.new(1, -24, 0, 26)
@@ -541,7 +617,7 @@ function RealmUI.CreateWindow(config)
 	Rail.Size = UDim2.new(0, 152, 1, -16)
 	Rail.Position = UDim2.new(0, 8, 0, 8)
 	Rail.BackgroundColor3 = Theme.Rail
-	Rail.BackgroundTransparency = 0.15
+	Rail.BackgroundTransparency = 0.2
 	Rail.ZIndex = 4
 	Rail.Parent = Main
 	Instance.new("UICorner", Rail).CornerRadius = UDim.new(0, 12)
@@ -594,7 +670,10 @@ function RealmUI.CreateWindow(config)
 		SubTitleLabel.Parent = Topbar
 	end
 
-	makeDraggable(Topbar, Main)
+	setMainPos = makeDraggable(Topbar, Main)
+	table.insert(positionResetters, function(animate)
+		setMainPos(UDim2.new(0.5, 0, 0.5, 0), animate)
+	end)
 
 	local HeaderStrip = Instance.new("Frame")
 	HeaderStrip.Size = UDim2.new(1, -174, 0, 40)
@@ -604,6 +683,15 @@ function RealmUI.CreateWindow(config)
 	HeaderStrip.ZIndex = 4
 	HeaderStrip.Parent = Main
 	Instance.new("UICorner", HeaderStrip).CornerRadius = UDim.new(0, 11)
+
+	-- Drag shield behind header controls so the header is always draggable
+	local HeaderDragShield = Instance.new("Frame")
+	HeaderDragShield.Size = UDim2.new(1, 0, 1, 0)
+	HeaderDragShield.BackgroundTransparency = 1
+	HeaderDragShield.ZIndex = 5
+	HeaderDragShield.Parent = HeaderStrip
+	makeDraggable(HeaderDragShield, Main)
+	makeDraggable(HeaderStrip, Main)
 
 	local WindowTagsContainer = Instance.new("ScrollingFrame")
 	WindowTagsContainer.Size = UDim2.new(1, -72, 1, 0)
@@ -621,7 +709,6 @@ function RealmUI.CreateWindow(config)
 	WindowTagsLayout.Padding = UDim.new(0, 6)
 	WindowTagsLayout.Parent = WindowTagsContainer
 
-	-- Small customizable pill tag with rename & color helpers
 	function window:Tag(tagConfig)
 		if type(tagConfig) == "string" then
 			tagConfig = { Title = tagConfig }
@@ -742,11 +829,9 @@ function RealmUI.CreateWindow(config)
 		tw:Play()
 		tw.Completed:Wait()
 		Main.Visible = false
-		setTogglePos(UDim2.new(0.5, 0, 0.5, 0))
+		setTogglePos(UDim2.new(0.5, 0, 0.5, 0), false)
 		ToggleBtnOuter.Visible = true
 	end)
-
-	makeDraggable(HeaderStrip, Main)
 
 	local railTop = (subText and 58 or 48)
 	if searchBarEnabled then
@@ -948,7 +1033,7 @@ function RealmUI.CreateWindow(config)
 		CenterIcon.Size = UDim2.new(0, 16, 0, 16)
 		CenterIcon.Position = UDim2.new(0, 37, 0.5, -8)
 		CenterIcon.BackgroundTransparency = 1
-		CenterIcon.Image = currentIconAsset
+		CenterIcon.Image = (Theme.Style == "Infinity") and LucideIcons.infinity or currentIconAsset
 		CenterIcon.ImageColor3 = Theme.IconTint
 		CenterIcon.ZIndex = 52
 		CenterIcon.Parent = CollapsedContainer
@@ -1086,13 +1171,16 @@ function RealmUI.CreateWindow(config)
 
 		RestoreBtn.MouseButton1Click:Connect(function()
 			setExpanded(false)
+			resetAllPositions(true)
 			openWindow()
 		end)
 
-		makeDraggable(WavesStatsFrame, WavesStatsFrame)
+		local setWavesPos = makeDraggable(WavesStatsFrame, WavesStatsFrame)
+		table.insert(positionResetters, function(animate)
+			setWavesPos(UDim2.new(0.5, -103, 0, 8), animate)
+		end)
 	end
 
-	-- Right-side StatsFrame with non-overlapping headshot + badges
 	if pillUIFPSEnabled then
 		StatsFrame = Instance.new("Frame")
 		StatsFrame.Name = "StatsFrame"
@@ -1148,7 +1236,10 @@ function RealmUI.CreateWindow(config)
 		PingLabel = makeBadge("0 MS")
 		FpsLabel = makeBadge("60 FPS")
 		PlayersLabel = makeBadge("1 PLR")
-		makeDraggable(StatsFrame, StatsFrame)
+		local setStatsPos = makeDraggable(StatsFrame, StatsFrame)
+		table.insert(positionResetters, function(animate)
+			setStatsPos(UDim2.new(1, -248, 0, 8), animate)
+		end)
 	end
 
 	local frameCount, fpsTimer, currentFps = 0, 0, 60
