@@ -1,6 +1,7 @@
---// RealmUI Module (No Self-Chat Wipe, BubbleChat Preserved, Real /clear History Wipe, Instant Join Mask, Screen-Hit Drag, Studio Icon)
+--// RealmUI Module (No Self-Chat Wipe, BubbleChat Preserved, Real /clear History Wipe, Instant Join Mask, Zero-Teleport Drag, Studio Icon)
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 local CoreGui = game:GetService("CoreGui")
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
@@ -235,17 +236,29 @@ local function playSound(soundId, enabled, volume)
 	end)
 end
 
--- Screen-hit drag controller: immune to child TextLabel/ImageLabel/UIListLayout blocking & snap-back fights
+-- Inset-safe screen-hit drag: locks position to Offset once on grab to avoid upward teleporting
 local function attachDrag(object, onTap, extraHandles)
 	local dragging = false
 	local moved = false
 	local activeInput = nil
 	local dragStart = Vector2.zero
-	local startAbsPos = Vector2.zero
+	local startPosOffset = Vector2.zero
 	local activeTween = nil
+
+	local function getTopInset()
+		local insetA = GuiService:GetGuiInset()
+		local parentGui = object and object:FindFirstAncestorOfClass("ScreenGui")
+		if parentGui and parentGui.IgnoreGuiInset then
+			return Vector2.zero
+		end
+		return insetA
+	end
 
 	local function pointInside(pos2D)
 		if not object or not object.Parent or not object.Visible then return false end
+		local inset = getTopInset()
+		local px = pos2D.X + inset.X
+		local py = pos2D.Y + inset.Y
 		local targets = { object }
 		if type(extraHandles) == "table" then
 			for _, h in ipairs(extraHandles) do
@@ -256,23 +269,13 @@ local function attachDrag(object, onTap, extraHandles)
 			if t and t.Parent then
 				local ap = t.AbsolutePosition
 				local as = t.AbsoluteSize
-				if pos2D.X >= ap.X and pos2D.X <= ap.X + as.X
-					and pos2D.Y >= ap.Y and pos2D.Y <= ap.Y + as.Y then
+				if px >= ap.X and px <= ap.X + as.X
+					and py >= ap.Y and py <= ap.Y + as.Y then
 					return true
 				end
 			end
 		end
 		return false
-	end
-
-	local function toScreenGuiPos(absX, absY)
-		local anchor = object.AnchorPoint
-		return UDim2.new(
-			0,
-			absX + object.AbsoluteSize.X * anchor.X,
-			0,
-			absY + object.AbsoluteSize.Y * anchor.Y
-		)
 	end
 
 	UserInputService.InputBegan:Connect(function(input)
@@ -287,7 +290,16 @@ local function attachDrag(object, onTap, extraHandles)
 		dragging = true
 		moved = false
 		dragStart = pos2D
-		startAbsPos = object.AbsolutePosition
+
+		local ap = object.AbsolutePosition
+		local anchor = object.AnchorPoint
+		local size = object.AbsoluteSize
+		startPosOffset = Vector2.new(
+			ap.X + size.X * anchor.X,
+			ap.Y + size.Y * anchor.Y
+		)
+		object.Position = UDim2.fromOffset(startPosOffset.X, startPosOffset.Y)
+
 		if activeTween then activeTween:Cancel() end
 	end)
 
@@ -299,7 +311,7 @@ local function attachDrag(object, onTap, extraHandles)
 		local pos2D = Vector2.new(input.Position.X, input.Position.Y)
 		local delta = pos2D - dragStart
 		if delta.Magnitude > 6 then moved = true end
-		object.Position = toScreenGuiPos(startAbsPos.X + delta.X, startAbsPos.Y + delta.Y)
+		object.Position = UDim2.fromOffset(startPosOffset.X + delta.X, startPosOffset.Y + delta.Y)
 	end)
 
 	UserInputService.InputEnded:Connect(function(input)
