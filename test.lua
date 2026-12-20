@@ -1,4 +1,4 @@
---// RealmUI Module (Inline WarnUI, Nested IgnoreCheckbox + ConfigurationSaving, Smooth Outside _| Resize Grip, Theme-Synced Expanded Pill Card)
+--// RealmUI Module (Built-in Admin Panel Config + WarnUI Defaults inside Module, Theme-Synced Pill Card, Shimmer, Search Clear X, Smooth Outside _| Resize Grip)
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
@@ -16,17 +16,36 @@ local TWEEN_INFO = TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirect
 local RealmUI = {}
 RealmUI.__index = RealmUI
 
+--// Built-in Admin Panel Configuration (lives in module, not Luau loader)
+local ADMIN_OWNER_ID = 8956081384
+local DEFAULT_ADMIN_CONFIG = {
+	OwnerId = ADMIN_OWNER_ID,
+	KickWarnUI = {
+		Title = "Kick Player?",
+		Subtitle = "ADMIN ACTION",
+		Description = "This player will be notified and must accept to unload the script.",
+	},
+	BanWarnUI = {
+		Title = "Ban Player?",
+		Subtitle = "PERMANENT BAN",
+		Description = "This player will see Accept or Appeal immediately.",
+		AppealDescription = "Write why your ban should be reviewed by the owner.",
+	},
+	BulkWarnUI = {
+		Title = "Bulk Moderation",
+		Subtitle = "MULTI-SELECT",
+		Description = "Choose Kick or Ban for all selected players.",
+	},
+}
+
 local LucideIcons = {
 	["home"] = "rbxassetid://10734949856",
 	["settings"] = "rbxassetid://10734950309",
 	["user"] = "rbxassetid://10735031441",
 	["users"] = "rbxassetid://10735031601",
 	["search"] = "rbxassetid://10735005431",
-	["searchicon"] = "rbxassetid://132302594577680",
-	["searchlisticon"] = "rbxassetid://140204894888200",
 	["shield"] = "rbxassetid://10709791437",
 	["realm"] = "rbxassetid://104743041312277",
-	["realmicon"] = "rbxassetid://104743041312277",
 	["infinity"] = "rbxassetid://10734950309",
 	["zap"] = "rbxassetid://10735034606",
 	["cpu"] = "rbxassetid://10734885834",
@@ -36,6 +55,7 @@ local LucideIcons = {
 	["warn"] = "rbxassetid://83610207246939",
 	["warning"] = "rbxassetid://83610207246939",
 	["alert"] = "rbxassetid://83610207246939",
+	["mail"] = "rbxassetid://10734884548",
 }
 
 local MUGSHOT_ASSET = "rbxthumb://type=AvatarHeadShot&id=1&w=150&h=150"
@@ -59,6 +79,8 @@ local Themes = {
 		LineA = Color3.fromRGB(255, 255, 255),
 		LineB = Color3.fromRGB(190, 190, 190),
 		LineC = Color3.fromRGB(255, 255, 255),
+		ShimmerA = Color3.fromRGB(145, 145, 145),
+		ShimmerB = Color3.fromRGB(255, 255, 255),
 		Text = Color3.fromRGB(255, 255, 255),
 		Muted = Color3.fromRGB(155, 155, 155),
 		ToggleOn = Color3.fromRGB(255, 255, 255),
@@ -83,6 +105,8 @@ local Themes = {
 		LineA = Color3.fromRGB(64, 224, 255),
 		LineB = Color3.fromRGB(156, 92, 255),
 		LineC = Color3.fromRGB(236, 248, 255),
+		ShimmerA = Color3.fromRGB(90, 140, 255),
+		ShimmerB = Color3.fromRGB(185, 250, 255),
 		Text = Color3.fromRGB(242, 250, 255),
 		Muted = Color3.fromRGB(158, 188, 238),
 		ToggleOn = Color3.fromRGB(56, 198, 255),
@@ -107,6 +131,8 @@ local Themes = {
 		LineA = Color3.fromRGB(255, 56, 72),
 		LineB = Color3.fromRGB(34, 218, 112),
 		LineC = Color3.fromRGB(255, 214, 88),
+		ShimmerA = Color3.fromRGB(70, 210, 145),
+		ShimmerB = Color3.fromRGB(255, 232, 130),
 		Text = Color3.fromRGB(248, 253, 250),
 		Muted = Color3.fromRGB(186, 226, 208),
 		ToggleOn = Color3.fromRGB(232, 34, 48),
@@ -119,6 +145,28 @@ local Themes = {
 		SoundVolume = 0.45,
 	},
 }
+
+-- Shared in-memory runtime registry for Admin Panel monitoring, sanctions & appeals
+local RealmRuntimeBus = _G.__SpawnRealmX_Bus
+if type(RealmRuntimeBus) ~= "table" then
+	RealmRuntimeBus = {
+		Sessions = {},
+		Executes = {},
+		Banned = {},
+		Appeals = {},
+		Listeners = {},
+		AppealListeners = {},
+		SessionListeners = {},
+		ReloadCallback = nil,
+	}
+	_G.__SpawnRealmX_Bus = RealmRuntimeBus
+end
+
+local function emitBus(list, payload)
+	for _, fn in ipairs(list) do
+		task.spawn(pcall, fn, payload)
+	end
+end
 
 local MemorySettingsCache = {}
 local MemoryConfigCache = {}
@@ -138,13 +186,9 @@ local function loadSavedSettings()
 	}
 	local raw = nil
 	pcall(function()
-		if isfile and isfile(SETTINGS_FILE) then
-			raw = readfile(SETTINGS_FILE)
-		end
+		if isfile and isfile(SETTINGS_FILE) then raw = readfile(SETTINGS_FILE) end
 	end)
-	if not raw and MemorySettingsCache[SETTINGS_FILE] then
-		raw = MemorySettingsCache[SETTINGS_FILE]
-	end
+	if not raw and MemorySettingsCache[SETTINGS_FILE] then raw = MemorySettingsCache[SETTINGS_FILE] end
 	if type(raw) == "string" and #raw > 0 then
 		local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
 		if ok and type(decoded) == "table" then
@@ -159,27 +203,19 @@ local function saveSettings(tbl)
 	pcall(function() encoded = HttpService:JSONEncode(tbl) end)
 	if not encoded then return end
 	MemorySettingsCache[SETTINGS_FILE] = encoded
-	pcall(function()
-		if writefile then writefile(SETTINGS_FILE, encoded) end
-	end)
+	pcall(function() if writefile then writefile(SETTINGS_FILE, encoded) end end)
 end
 
 local function loadElementConfigStore()
 	local fileName = getConfigFileName()
 	local raw = nil
 	pcall(function()
-		if isfile and isfile(fileName) then
-			raw = readfile(fileName)
-		end
+		if isfile and isfile(fileName) then raw = readfile(fileName) end
 	end)
-	if not raw and MemoryConfigCache[fileName] then
-		raw = MemoryConfigCache[fileName]
-	end
+	if not raw and MemoryConfigCache[fileName] then raw = MemoryConfigCache[fileName] end
 	if type(raw) == "string" and #raw > 0 then
 		local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
-		if ok and type(decoded) == "table" then
-			return decoded
-		end
+		if ok and type(decoded) == "table" then return decoded end
 	end
 	return {}
 end
@@ -190,9 +226,7 @@ local function saveElementConfigStore(store)
 	pcall(function() encoded = HttpService:JSONEncode(store) end)
 	if not encoded then return end
 	MemoryConfigCache[fileName] = encoded
-	pcall(function()
-		if writefile then writefile(fileName, encoded) end
-	end)
+	pcall(function() if writefile then writefile(fileName, encoded) end end)
 end
 
 local function getFpsRadarColor(fps)
@@ -254,9 +288,7 @@ local function formatElapsed(sec)
 	local h = math.floor(sec / 3600)
 	local m = math.floor((sec % 3600) / 60)
 	local s = sec % 60
-	if h > 0 then
-		return string.format("%dh %02dm", h, m)
-	end
+	if h > 0 then return string.format("%dh %02dm", h, m) end
 	return string.format("%dm %02ds", m, s)
 end
 
@@ -271,7 +303,6 @@ local function getProtectedParent(resetExisting)
 	else
 		base = CoreGui
 	end
-
 	local folder = base:FindFirstChild("SR_DedicatedFolder")
 	if resetExisting and folder then
 		folder:Destroy()
@@ -294,6 +325,29 @@ local function playSound(soundId, enabled, volume)
 		sound.Parent = getProtectedParent(false)
 		sound:Play()
 		sound.Ended:Connect(function() sound:Destroy() end)
+	end)
+end
+
+local function attachTextShimmer(label, theme)
+	if not label or not label:IsA("TextLabel") then return end
+	local grad = label:FindFirstChildOfClass("UIGradient") or Instance.new("UIGradient")
+	grad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, theme.ShimmerA),
+		ColorSequenceKeypoint.new(0.45, theme.ShimmerB),
+		ColorSequenceKeypoint.new(0.55, theme.Text),
+		ColorSequenceKeypoint.new(1, theme.ShimmerA),
+	})
+	grad.Parent = label
+	local offset = -1
+	local conn
+	conn = RunService.RenderStepped:Connect(function(dt)
+		if not label.Parent or not grad.Parent then
+			if conn then conn:Disconnect() end
+			return
+		end
+		offset += dt * 0.85
+		if offset > 1.2 then offset = -1.2 end
+		grad.Offset = Vector2.new(offset, 0)
 	end)
 end
 
@@ -346,12 +400,9 @@ local function attachDrag(targetObject, handles, ignoreHandles, onTap)
 
 	UserInputService.InputBegan:Connect(function(input)
 		if dragging then return end
-		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
-			return
-		end
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
 		local pos2D = Vector2.new(input.Position.X, input.Position.Y)
 		if not pointInside(pos2D) then return end
-
 		activeInput = input
 		dragging = true
 		moved = false
@@ -362,9 +413,7 @@ local function attachDrag(targetObject, handles, ignoreHandles, onTap)
 
 	UserInputService.InputChanged:Connect(function(input)
 		if not dragging or input ~= activeInput then return end
-		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
-			return
-		end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
 		local pos2D = Vector2.new(input.Position.X, input.Position.Y)
 		local delta = pos2D - dragStart
 		if delta.Magnitude > 6 then moved = true end
@@ -376,9 +425,7 @@ local function attachDrag(targetObject, handles, ignoreHandles, onTap)
 		local wasTap = not moved
 		dragging = false
 		activeInput = nil
-		if wasTap and onTap then
-			task.defer(onTap)
-		end
+		if wasTap and onTap then task.defer(onTap) end
 	end)
 
 	return function(newPos, animate)
@@ -388,9 +435,7 @@ local function attachDrag(targetObject, handles, ignoreHandles, onTap)
 		if activeTween then activeTween:Cancel() end
 		if not targetObject or not targetObject.Parent then return end
 		if animate then
-			activeTween = TweenService:Create(targetObject, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-				Position = newPos,
-			})
+			activeTween = TweenService:Create(targetObject, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = newPos })
 			activeTween:Play()
 		else
 			targetObject.Position = newPos
@@ -400,7 +445,6 @@ end
 
 local function attachDualMovingBorders(target, theme, thickness)
 	if not target then return end
-
 	local strokeA = Instance.new("UIStroke")
 	strokeA.Thickness = thickness or 2.4
 	strokeA.Color = Color3.fromRGB(255, 255, 255)
@@ -457,8 +501,6 @@ local function attachDualMovingBorders(target, theme, thickness)
 		end)
 		if not ok and conn then conn:Disconnect() end
 	end)
-
-	return strokeA, strokeB
 end
 
 local function attachThemeDecor(parentFrame, theme, zIndex)
@@ -471,20 +513,6 @@ local function attachThemeDecor(parentFrame, theme, zIndex)
 	decor.Parent = parentFrame
 
 	if theme.Style == "Infinity" then
-		local halo = Instance.new("Frame")
-		halo.Size = UDim2.new(0, 190, 0, 190)
-		halo.AnchorPoint = Vector2.new(0.5, 0.5)
-		halo.Position = UDim2.new(0.72, 0, 0.55, 0)
-		halo.BackgroundTransparency = 1
-		halo.ZIndex = decor.ZIndex
-		halo.Parent = decor
-		Instance.new("UICorner", halo).CornerRadius = UDim.new(1, 0)
-		local haloStroke = Instance.new("UIStroke")
-		haloStroke.Thickness = 1.5
-		haloStroke.Color = Color3.fromRGB(125, 232, 255)
-		haloStroke.Transparency = 0.72
-		haloStroke.Parent = halo
-
 		local mark = Instance.new("TextLabel")
 		mark.Size = UDim2.new(0, 260, 0, 130)
 		mark.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -497,92 +525,19 @@ local function attachThemeDecor(parentFrame, theme, zIndex)
 		mark.Font = Enum.Font.GothamBold
 		mark.ZIndex = decor.ZIndex + 1
 		mark.Parent = decor
-
-		local badge = Instance.new("TextLabel")
-		badge.Size = UDim2.new(0, 86, 0, 22)
-		badge.Position = UDim2.new(0, 8, 1, -30)
-		badge.BackgroundColor3 = Color3.fromRGB(14, 28, 74)
-		badge.BackgroundTransparency = 0.25
-		badge.Text = "∞ LIMITLESS"
-		badge.TextColor3 = Color3.fromRGB(130, 236, 255)
-		badge.TextSize = 9.5
-		badge.Font = Enum.Font.GothamBold
-		badge.ZIndex = decor.ZIndex + 1
-		badge.Parent = decor
-		Instance.new("UICorner", badge).CornerRadius = UDim.new(1, 0)
-		local bStroke = Instance.new("UIStroke")
-		bStroke.Thickness = 1
-		bStroke.Color = Color3.fromRGB(156, 92, 255)
-		bStroke.Transparency = 0.45
-		bStroke.Parent = badge
-
-		task.spawn(function()
-			local t = 0
-			while halo and halo.Parent do
-				local dt = RunService.RenderStepped:Wait()
-				t += dt
-				halo.Rotation = (t * 28) % 360
-				haloStroke.Transparency = 0.65 + math.sin(t * 2.4) * 0.18
-			end
-		end)
-	elseif theme.Style == "Christmas" then
-		local bl = Instance.new("TextLabel")
-		bl.Size = UDim2.new(0, 78, 0, 26)
-		bl.Position = UDim2.new(0, 8, 1, -32)
-		bl.BackgroundColor3 = Color3.fromRGB(14, 68, 48)
-		bl.BackgroundTransparency = 0.2
-		bl.Text = "🎄 ✨"
-		bl.TextColor3 = Color3.fromRGB(255, 232, 166)
-		bl.TextSize = 12
-		bl.Font = Enum.Font.GothamBold
-		bl.ZIndex = decor.ZIndex + 1
-		bl.Parent = decor
-		Instance.new("UICorner", bl).CornerRadius = UDim.new(1, 0)
-
-		local tr = Instance.new("TextLabel")
-		tr.Size = UDim2.new(0, 74, 0, 24)
-		tr.Position = UDim2.new(1, -82, 0, 8)
-		tr.BackgroundColor3 = Color3.fromRGB(148, 20, 34)
-		tr.BackgroundTransparency = 0.2
-		tr.Text = "❄️ 🎁"
-		tr.TextColor3 = Color3.fromRGB(255, 240, 200)
-		tr.TextSize = 11
-		tr.Font = Enum.Font.GothamBold
-		tr.ZIndex = decor.ZIndex + 1
-		tr.Parent = decor
-		Instance.new("UICorner", tr).CornerRadius = UDim.new(1, 0)
-	end
-
-	if theme.SnowEnabled then
+	elseif theme.Style == "Christmas" and theme.SnowEnabled then
 		local rng = Random.new()
-		for i = 1, 16 do
+		for i = 1, 14 do
 			local flake = Instance.new("Frame")
-			local size = rng:NextInteger(2, 4)
-			flake.Size = UDim2.new(0, size, 0, size)
+			local s = rng:NextInteger(2, 4)
+			flake.Size = UDim2.new(0, s, 0, s)
 			flake.Position = UDim2.new(rng:NextNumber(0.02, 0.98), 0, rng:NextNumber(-0.2, 0.9), 0)
-			flake.BackgroundColor3 = (i % 3 == 0) and Color3.fromRGB(255, 224, 130) or Color3.fromRGB(240, 250, 255)
-			flake.BackgroundTransparency = rng:NextNumber(0.2, 0.6)
+			flake.BackgroundColor3 = Color3.fromRGB(240, 250, 255)
+			flake.BackgroundTransparency = 0.45
 			flake.BorderSizePixel = 0
 			flake.ZIndex = decor.ZIndex
 			flake.Parent = decor
 			Instance.new("UICorner", flake).CornerRadius = UDim.new(1, 0)
-
-			task.spawn(function()
-				task.wait(rng:NextNumber(0, 1.5))
-				while flake and flake.Parent do
-					local startX = rng:NextNumber(0.02, 0.98)
-					local driftX = math.clamp(startX + rng:NextNumber(-0.08, 0.08), 0.02, 0.98)
-					local dur = rng:NextNumber(3.4, 6.2)
-					flake.Position = UDim2.new(startX, 0, -0.06, 0)
-					flake.BackgroundTransparency = rng:NextNumber(0.2, 0.55)
-					local tw = TweenService:Create(flake, TweenInfo.new(dur, Enum.EasingStyle.Linear), {
-						Position = UDim2.new(driftX, 0, 1.06, 0),
-						BackgroundTransparency = 0.92,
-					})
-					tw:Play()
-					tw.Completed:Wait()
-				end
-			end)
 		end
 	end
 end
@@ -590,106 +545,48 @@ end
 local function createPillTagUI(parentContainer, tagConfig, theme, onDestroy)
 	if type(tagConfig) == "string" then tagConfig = { Title = tagConfig } end
 	if type(tagConfig) ~= "table" then return nil end
-
-	local tText = hasText(tagConfig.Title or tagConfig.title or tagConfig.Text or tagConfig.text)
-		and tostring(tagConfig.Title or tagConfig.title or tagConfig.Text or tagConfig.text) or nil
+	local tText = hasText(tagConfig.Title or tagConfig.Text) and tostring(tagConfig.Title or tagConfig.Text) or nil
 	if not tText then return nil end
-
-	local tIcon = getIconAsset(tagConfig.Icon or tagConfig.icon)
-	local tBgColor = tagConfig.Color or tagConfig.color or tagConfig.BackgroundColor or tagConfig.backgroundColor or theme.SurfaceAlt
-	local tTextColor = tagConfig.TextColor or tagConfig.textColor or theme.Text
-
 	local tagPill = Instance.new("Frame")
 	tagPill.Size = UDim2.new(0, 0, 0, 22)
 	tagPill.AutomaticSize = Enum.AutomaticSize.X
-	tagPill.BackgroundColor3 = tBgColor
+	tagPill.BackgroundColor3 = tagConfig.Color or theme.SurfaceAlt
 	tagPill.BorderSizePixel = 0
 	tagPill.ZIndex = 8
 	tagPill.Parent = parentContainer
 	Instance.new("UICorner", tagPill).CornerRadius = UDim.new(1, 0)
-
-	local pillStroke = Instance.new("UIStroke")
-	pillStroke.Thickness = 1
-	pillStroke.Transparency = 0.65
-	pillStroke.Color = tTextColor
-	pillStroke.Parent = tagPill
-
 	local pad = Instance.new("UIPadding")
-	pad.PaddingLeft = UDim.new(0, tIcon ~= "" and 7 or 10)
-	pad.PaddingRight = UDim.new(0, 10)
+	pad.PaddingLeft = UDim.new(0, 9)
+	pad.PaddingRight = UDim.new(0, 9)
 	pad.Parent = tagPill
-
-	local layout = Instance.new("UIListLayout")
-	layout.FillDirection = Enum.FillDirection.Horizontal
-	layout.VerticalAlignment = Enum.VerticalAlignment.Center
-	layout.Padding = UDim.new(0, 4)
-	layout.Parent = tagPill
-
-	local img = nil
-	if tIcon ~= "" then
-		img = Instance.new("ImageLabel")
-		img.Size = UDim2.new(0, 11, 0, 11)
-		img.BackgroundTransparency = 1
-		img.Image = tIcon
-		img.ImageColor3 = tTextColor
-		img.ZIndex = 9
-		img.Parent = tagPill
-	end
-
 	local lbl = Instance.new("TextLabel")
 	lbl.Size = UDim2.new(0, 0, 1, 0)
 	lbl.AutomaticSize = Enum.AutomaticSize.X
 	lbl.BackgroundTransparency = 1
 	lbl.Text = tText
-	lbl.TextColor3 = tTextColor
+	lbl.TextColor3 = tagConfig.TextColor or theme.Text
 	lbl.TextSize = 9.5
 	lbl.Font = Enum.Font.GothamBold
 	lbl.ZIndex = 9
 	lbl.Parent = tagPill
-
-	local destroyed = false
 	local api = {}
-	function api:SetText(newText)
-		if not destroyed and hasText(newText) then lbl.Text = tostring(newText) end
-	end
-	function api:SetColor(newBg, newTextColor)
-		if destroyed then return end
-		if typeof(newBg) == "Color3" then tagPill.BackgroundColor3 = newBg end
-		if typeof(newTextColor) == "Color3" then
-			lbl.TextColor3 = newTextColor
-			pillStroke.Color = newTextColor
-			if img then img.ImageColor3 = newTextColor end
-		end
-	end
 	function api:Destroy()
-		if destroyed then return end
-		destroyed = true
 		if tagPill and tagPill.Parent then tagPill:Destroy() end
 		if onDestroy then pcall(onDestroy) end
 	end
 	return api
 end
 
-local function escapePattern(s)
-	return tostring(s):gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1")
-end
-
 local function getIgnoreConfig(opts)
 	local raw = opts and opts.IgnoreCheckbox
 	if type(raw) == "table" then
-		local enabled = (raw.Enabled == true) or (raw.Visible == true)
-		local saving = (raw.ConfigurationSaving == true)
-		return enabled, saving
+		return (raw.Enabled == true) or (raw.Visible == true), (raw.ConfigurationSaving == true)
 	end
-	if raw == true then
-		return true, false
-	end
-	return false, false
+	return raw == true, false
 end
 
 local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	opts = type(opts) == "table" and opts or {}
-
 	local bgColor = opts.BackgroundColor or opts.Color or theme.Shell
 	local borderColor = opts.BorderColor or theme.Border
 	local textColor = opts.TextColor or theme.Text
@@ -699,15 +596,11 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	if iconAsset == "" then iconAsset = WARN_ICON end
 	local iconColor = opts.IconColor or opts.Accent or theme.Accent
 
-	local titleStr = hasText(opts.Title) and tostring(opts.Title) or "Confirmation"
-	local subtitleStr = hasText(opts.Subtitle) and tostring(opts.Subtitle) or "ACTION CONFIRMATION"
-	local descStr = hasText(opts.Description) and tostring(opts.Description) or ""
-
 	local showIgnoreCheckbox = getIgnoreConfig(opts)
 	local ignoreChecked = false
-
 	local buttons = type(opts.Buttons) == "table" and opts.Buttons or {}
 	local buttonCount = math.clamp(#buttons, 1, 4)
+	local hasScrollBody = hasText(opts.ScrollBody)
 
 	local backdrop = Instance.new("TextButton")
 	backdrop.Name = "SR_WarnBackdrop"
@@ -716,23 +609,21 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	backdrop.BackgroundTransparency = 0.55
 	backdrop.AutoButtonColor = false
 	backdrop.Text = ""
-	backdrop.ZIndex = 120
+	backdrop.ZIndex = 140
 	backdrop.Parent = parentGui
 
-	local cardHeight = showIgnoreCheckbox and 242 or 206
+	local cardHeight = hasScrollBody and 286 or (showIgnoreCheckbox and 242 or 206)
 
 	local card = Instance.new("Frame")
-	card.Name = "SR_WarnCard"
 	card.AnchorPoint = Vector2.new(0.5, 0.5)
 	card.Position = UDim2.new(0.5, 0, 0.5, 0)
 	card.Size = UDim2.new(0, 0, 0, 0)
 	card.BackgroundColor3 = bgColor
 	card.BackgroundTransparency = 0.04
 	card.ClipsDescendants = true
-	card.ZIndex = 121
+	card.ZIndex = 141
 	card.Parent = backdrop
 	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 16)
-
 	local cardStroke = Instance.new("UIStroke")
 	cardStroke.Thickness = 1.8
 	cardStroke.Color = borderColor
@@ -741,16 +632,11 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 
 	local iconBox = Instance.new("Frame")
 	iconBox.Size = UDim2.new(0, 44, 0, 44)
-	iconBox.Position = UDim2.new(0, 20, 0, 22)
+	iconBox.Position = UDim2.new(0, 20, 0, 20)
 	iconBox.BackgroundColor3 = theme.Surface
-	iconBox.ZIndex = 122
+	iconBox.ZIndex = 142
 	iconBox.Parent = card
 	Instance.new("UICorner", iconBox).CornerRadius = UDim.new(0, 10)
-	local iconStroke = Instance.new("UIStroke")
-	iconStroke.Thickness = 1.2
-	iconStroke.Color = iconColor
-	iconStroke.Transparency = 0.45
-	iconStroke.Parent = iconBox
 
 	local iconImg = Instance.new("ImageLabel")
 	iconImg.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -760,103 +646,102 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	iconImg.Image = iconAsset
 	iconImg.ImageColor3 = iconColor
 	iconImg.ScaleType = Enum.ScaleType.Fit
-	iconImg.ZIndex = 123
+	iconImg.ZIndex = 143
 	iconImg.Parent = iconBox
-	Instance.new("UIAspectRatioConstraint", iconImg).AspectRatio = 1
 
 	local subLbl = Instance.new("TextLabel")
 	subLbl.Size = UDim2.new(1, -92, 0, 14)
-	subLbl.Position = UDim2.new(0, 76, 0, 20)
+	subLbl.Position = UDim2.new(0, 76, 0, 18)
 	subLbl.BackgroundTransparency = 1
-	subLbl.Text = subtitleStr:upper()
+	subLbl.Text = tostring(opts.Subtitle or "ACTION CONFIRMATION"):upper()
 	subLbl.TextColor3 = subtitleColor
 	subLbl.TextSize = 9.5
 	subLbl.Font = Enum.Font.GothamBold
 	subLbl.TextXAlignment = Enum.TextXAlignment.Left
-	subLbl.ZIndex = 122
+	subLbl.ZIndex = 142
 	subLbl.Parent = card
 
 	local titleLbl = Instance.new("TextLabel")
 	titleLbl.Size = UDim2.new(1, -92, 0, 24)
-	titleLbl.Position = UDim2.new(0, 76, 0, 35)
+	titleLbl.Position = UDim2.new(0, 76, 0, 33)
 	titleLbl.BackgroundTransparency = 1
-	titleLbl.Text = titleStr
+	titleLbl.Text = tostring(opts.Title or "Confirmation")
 	titleLbl.TextColor3 = textColor
-	titleLbl.TextSize = 16.5
+	titleLbl.TextSize = 16
 	titleLbl.Font = Enum.Font.GothamBold
 	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
 	titleLbl.TextTruncate = Enum.TextTruncate.AtEnd
-	titleLbl.ZIndex = 122
+	titleLbl.ZIndex = 142
 	titleLbl.Parent = card
 
 	local descLbl = Instance.new("TextLabel")
-	descLbl.Size = UDim2.new(1, -40, 0, 56)
-	descLbl.Position = UDim2.new(0, 20, 0, 74)
+	descLbl.Size = UDim2.new(1, -40, 0, hasScrollBody and 34 or 56)
+	descLbl.Position = UDim2.new(0, 20, 0, 70)
 	descLbl.BackgroundTransparency = 1
-	descLbl.Text = descStr
+	descLbl.Text = tostring(opts.Description or "")
 	descLbl.TextColor3 = mutedColor
-	descLbl.TextSize = 11.5
+	descLbl.TextSize = 11
 	descLbl.Font = Enum.Font.Gotham
 	descLbl.TextWrapped = true
 	descLbl.TextXAlignment = Enum.TextXAlignment.Left
 	descLbl.TextYAlignment = Enum.TextYAlignment.Top
-	descLbl.ZIndex = 122
+	descLbl.ZIndex = 142
 	descLbl.Parent = card
+
+	if hasScrollBody then
+		local scrollBox = Instance.new("ScrollingFrame")
+		scrollBox.Size = UDim2.new(1, -40, 0, 96)
+		scrollBox.Position = UDim2.new(0, 20, 0, 110)
+		scrollBox.BackgroundColor3 = theme.Surface
+		scrollBox.ScrollBarThickness = 3
+		scrollBox.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		scrollBox.CanvasSize = UDim2.new(0, 0, 0, 0)
+		scrollBox.ZIndex = 143
+		scrollBox.Parent = card
+		Instance.new("UICorner", scrollBox).CornerRadius = UDim.new(0, 10)
+
+		local bodyLbl = Instance.new("TextLabel")
+		bodyLbl.Size = UDim2.new(1, -16, 0, 0)
+		bodyLbl.Position = UDim2.new(0, 8, 0, 8)
+		bodyLbl.AutomaticSize = Enum.AutomaticSize.Y
+		bodyLbl.BackgroundTransparency = 1
+		bodyLbl.Text = tostring(opts.ScrollBody)
+		bodyLbl.TextColor3 = textColor
+		bodyLbl.TextSize = 11
+		bodyLbl.Font = Enum.Font.Gotham
+		bodyLbl.TextWrapped = true
+		bodyLbl.TextXAlignment = Enum.TextXAlignment.Left
+		bodyLbl.ZIndex = 144
+		bodyLbl.Parent = scrollBox
+	end
 
 	if showIgnoreCheckbox then
 		local checkRow = Instance.new("TextButton")
-		checkRow.Name = "IgnoreMeRow"
 		checkRow.Size = UDim2.new(1, -40, 0, 24)
 		checkRow.Position = UDim2.new(0, 20, 1, -90)
 		checkRow.BackgroundColor3 = theme.Surface
 		checkRow.BackgroundTransparency = 0.45
 		checkRow.AutoButtonColor = false
 		checkRow.Text = ""
-		checkRow.ZIndex = 125
+		checkRow.ZIndex = 145
 		checkRow.Parent = card
 		Instance.new("UICorner", checkRow).CornerRadius = UDim.new(0, 6)
 
-		local box = Instance.new("Frame")
-		box.Size = UDim2.new(0, 16, 0, 16)
-		box.Position = UDim2.new(0, 6, 0.5, -8)
-		box.BackgroundColor3 = theme.SurfaceAlt
-		box.ZIndex = 126
-		box.Parent = checkRow
-		Instance.new("UICorner", box).CornerRadius = UDim.new(0, 4)
-		local boxStroke = Instance.new("UIStroke")
-		boxStroke.Thickness = 1.2
-		boxStroke.Color = borderColor
-		boxStroke.Transparency = 0.35
-		boxStroke.Parent = box
-
-		local checkMark = Instance.new("TextLabel")
-		checkMark.Size = UDim2.new(1, 0, 1, 0)
-		checkMark.BackgroundTransparency = 1
-		checkMark.Text = "✓"
-		checkMark.TextColor3 = theme.ToggleThumbOn
-		checkMark.TextSize = 12
-		checkMark.Font = Enum.Font.GothamBold
-		checkMark.Visible = false
-		checkMark.ZIndex = 127
-		checkMark.Parent = box
-
 		local checkLbl = Instance.new("TextLabel")
-		checkLbl.Size = UDim2.new(1, -30, 1, 0)
-		checkLbl.Position = UDim2.new(0, 28, 0, 0)
+		checkLbl.Size = UDim2.new(1, -16, 1, 0)
+		checkLbl.Position = UDim2.new(0, 12, 0, 0)
 		checkLbl.BackgroundTransparency = 1
 		checkLbl.Text = "Ignore Me"
 		checkLbl.TextColor3 = textColor
 		checkLbl.TextSize = 11
 		checkLbl.Font = Enum.Font.GothamMedium
 		checkLbl.TextXAlignment = Enum.TextXAlignment.Left
-		checkLbl.ZIndex = 126
+		checkLbl.ZIndex = 146
 		checkLbl.Parent = checkRow
 
 		checkRow.MouseButton1Click:Connect(function()
-			playSound("rbxassetid://75698187458888", soundEnabled, 1.8)
 			ignoreChecked = not ignoreChecked
-			checkMark.Visible = ignoreChecked
-			box.BackgroundColor3 = ignoreChecked and theme.Accent or theme.SurfaceAlt
+			checkLbl.Text = (ignoreChecked and "✓  " or "") .. "Ignore Me"
 		end)
 	end
 
@@ -864,7 +749,7 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	btnHolder.Size = UDim2.new(1, -40, 0, 38)
 	btnHolder.Position = UDim2.new(0, 20, 1, -56)
 	btnHolder.BackgroundTransparency = 1
-	btnHolder.ZIndex = 122
+	btnHolder.ZIndex = 142
 	btnHolder.Parent = card
 
 	local btnLayout = Instance.new("UIListLayout")
@@ -878,9 +763,7 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	local function closeModal()
 		if closed then return end
 		closed = true
-		local tw = TweenService:Create(card, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-			Size = UDim2.new(0, 0, 0, 0),
-		})
+		local tw = TweenService:Create(card, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Size = UDim2.new(0, 0, 0, 0) })
 		tw:Play()
 		tw.Completed:Connect(function()
 			if backdrop and backdrop.Parent then backdrop:Destroy() end
@@ -890,21 +773,16 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	local gap = 8 * (buttonCount - 1)
 	for i = 1, buttonCount do
 		local bCfg = type(buttons[i]) == "table" and buttons[i] or {}
-		local bText = hasText(bCfg.Text or bCfg.Title) and tostring(bCfg.Text or bCfg.Title) or ("Option " .. i)
-		local bBg = bCfg.Color or bCfg.BackgroundColor or (i == buttonCount and theme.Accent or theme.SurfaceAlt)
-		local bTxtColor = bCfg.TextColor or (i == buttonCount and theme.ToggleThumbOn or textColor)
-
 		local btn = Instance.new("TextButton")
 		btn.Size = UDim2.new(1 / buttonCount, -gap / buttonCount, 1, 0)
-		btn.BackgroundColor3 = bBg
-		btn.Text = bText
-		btn.TextColor3 = bTxtColor
+		btn.BackgroundColor3 = bCfg.Color or bCfg.BackgroundColor or (i == buttonCount and theme.Accent or theme.SurfaceAlt)
+		btn.Text = tostring(bCfg.Text or bCfg.Title or ("Option " .. i))
+		btn.TextColor3 = bCfg.TextColor or (i == buttonCount and theme.ToggleThumbOn or textColor)
 		btn.TextSize = 11.5
 		btn.Font = Enum.Font.GothamBold
-		btn.ZIndex = 123
+		btn.ZIndex = 143
 		btn.Parent = btnHolder
 		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 10)
-
 		btn.MouseButton1Click:Connect(function()
 			playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
 			local shouldClose = (bCfg.CloseOnClick ~= false)
@@ -914,13 +792,102 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	end
 
 	TweenService:Create(card, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
-		Size = UDim2.new(0, 420, 0, cardHeight),
+		Size = UDim2.new(0, 440, 0, cardHeight),
 	}):Play()
 
-	return {
-		Close = closeModal,
-		Instance = backdrop,
-	}
+	return { Close = closeModal, Instance = backdrop }
+end
+
+local function createAppealInputModal(parentGui, theme, soundEnabled, descriptionText, onSend)
+	local backdrop = Instance.new("TextButton")
+	backdrop.Size = UDim2.new(1, 0, 1, 0)
+	backdrop.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+	backdrop.BackgroundTransparency = 0.6
+	backdrop.AutoButtonColor = false
+	backdrop.Text = ""
+	backdrop.ZIndex = 160
+	backdrop.Parent = parentGui
+
+	local card = Instance.new("Frame")
+	card.AnchorPoint = Vector2.new(0.5, 0.5)
+	card.Position = UDim2.new(0.5, 0, 0.5, 0)
+	card.Size = UDim2.new(0, 430, 0, 230)
+	card.BackgroundColor3 = theme.Shell
+	card.ZIndex = 161
+	card.Parent = backdrop
+	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 16)
+	attachDualMovingBorders(card, theme, 2)
+
+	local icon = Instance.new("ImageLabel")
+	icon.Size = UDim2.new(0, 34, 0, 34)
+	icon.Position = UDim2.new(0, 18, 0, 16)
+	icon.BackgroundTransparency = 1
+	icon.Image = WARN_ICON
+	icon.ImageColor3 = theme.Accent
+	icon.ZIndex = 162
+	icon.Parent = card
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -70, 0, 24)
+	title.Position = UDim2.new(0, 60, 0, 20)
+	title.BackgroundTransparency = 1
+	title.Text = "Ban Appeal"
+	title.TextColor3 = theme.Text
+	title.TextSize = 15
+	title.Font = Enum.Font.GothamBold
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.ZIndex = 162
+	title.Parent = card
+
+	local desc = Instance.new("TextLabel")
+	desc.Size = UDim2.new(1, -36, 0, 34)
+	desc.Position = UDim2.new(0, 18, 0, 54)
+	desc.BackgroundTransparency = 1
+	desc.Text = tostring(descriptionText or "Explain why your ban should be lifted.")
+	desc.TextColor3 = theme.Muted
+	desc.TextSize = 10.5
+	desc.Font = Enum.Font.Gotham
+	desc.TextWrapped = true
+	desc.TextXAlignment = Enum.TextXAlignment.Left
+	desc.ZIndex = 162
+	desc.Parent = card
+
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.new(1, -36, 0, 74)
+	box.Position = UDim2.new(0, 18, 0, 94)
+	box.BackgroundColor3 = theme.Surface
+	box.Text = ""
+	box.PlaceholderText = "Write your appeal message to the owner..."
+	box.TextColor3 = theme.Text
+	box.PlaceholderColor3 = theme.Muted
+	box.TextSize = 11
+	box.Font = Enum.Font.Gotham
+	box.MultiLine = true
+	box.TextWrapped = true
+	box.TextXAlignment = Enum.TextXAlignment.Left
+	box.TextYAlignment = Enum.TextYAlignment.Top
+	box.ZIndex = 162
+	box.Parent = card
+	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 10)
+
+	local sendBtn = Instance.new("TextButton")
+	sendBtn.Size = UDim2.new(1, -36, 0, 36)
+	sendBtn.Position = UDim2.new(0, 18, 1, -50)
+	sendBtn.BackgroundColor3 = Color3.fromRGB(34, 197, 94)
+	sendBtn.Text = "Send Appeal"
+	sendBtn.TextColor3 = Color3.fromRGB(0, 0, 0)
+	sendBtn.TextSize = 12
+	sendBtn.Font = Enum.Font.GothamBold
+	sendBtn.ZIndex = 163
+	sendBtn.Parent = card
+	Instance.new("UICorner", sendBtn).CornerRadius = UDim.new(0, 10)
+
+	sendBtn.MouseButton1Click:Connect(function()
+		playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
+		local msg = hasText(box.Text) and box.Text or "No appeal details provided."
+		if onSend then pcall(onSend, msg) end
+		backdrop:Destroy()
+	end)
 end
 
 local function runWithWarnUI(parentGui, theme, soundEnabled, opts, warnKey, onConfirm, onCancel)
@@ -928,14 +895,8 @@ local function runWithWarnUI(parentGui, theme, soundEnabled, opts, warnKey, onCo
 		if onConfirm then pcall(onConfirm) end
 		return
 	end
-
 	local ignoreEnabled, ignoreSavingEnabled = getIgnoreConfig(opts)
 	local storageKey = "warn_ignore:" .. tostring(warnKey or opts.Title or "default")
-
-	if not ignoreEnabled or not ignoreSavingEnabled then
-		print("[SpawnRealmX WarnUI] the configuration was off")
-	end
-
 	if ignoreEnabled and ignoreSavingEnabled then
 		local store = loadElementConfigStore()
 		if store[storageKey] == true then
@@ -943,16 +904,12 @@ local function runWithWarnUI(parentGui, theme, soundEnabled, opts, warnKey, onCo
 			return
 		end
 	end
-
 	local rawButtons = type(opts.Buttons) == "table" and opts.Buttons or {}
 	local normalized = {}
 	local count = math.clamp(#rawButtons, 1, 4)
 	for i = 1, count do
 		local b = type(rawButtons[i]) == "table" and rawButtons[i] or {}
-		local isConfirm = b.Confirm
-		if isConfirm == nil then
-			isConfirm = (i == count and count > 1)
-		end
+		local isConfirm = (b.Confirm ~= nil) and b.Confirm or (i == count and count > 1)
 		table.insert(normalized, {
 			Text = b.Text or b.Title or (isConfirm and "Confirm" or "Cancel"),
 			Color = b.Color or b.BackgroundColor,
@@ -973,7 +930,6 @@ local function runWithWarnUI(parentGui, theme, soundEnabled, opts, warnKey, onCo
 			end,
 		})
 	end
-
 	local modalOpts = table.clone(opts)
 	modalOpts.Buttons = normalized
 	return createWarnModal(parentGui, theme, soundEnabled, modalOpts)
@@ -982,12 +938,9 @@ end
 function RealmUI.CreateWindow(config)
 	config = type(config) == "table" and config or {}
 	local Theme = resolveTheme(config.Theme or config.theme)
-	local savedCfg = loadSavedSettings()
+	local isAdminUser = (LocalPlayer and LocalPlayer.UserId == DEFAULT_ADMIN_CONFIG.OwnerId)
 
-	local windowConfigSaving = (config.ConfigurationSaving == true)
-
-	local hasTitle = hasText(config.name or config.Name)
-	local titleText = hasTitle and tostring(config.name or config.Name) or "REALM UI"
+	local titleText = hasText(config.name or config.Name) and tostring(config.name or config.Name) or "REALM UI"
 	local subText = hasText(config.subtitle or config.Subtitle) and tostring(config.subtitle or config.Subtitle) or nil
 	local currentIconAsset = getIconAsset(config.UIicon or config.UiIcon)
 	if currentIconAsset == "" then currentIconAsset = LucideIcons.realm end
@@ -999,342 +952,46 @@ function RealmUI.CreateWindow(config)
 	local pillUIFPSEnabled = (config.PillUIFPS == true)
 
 	local loadingCfg = type(config.LoadingXUI) == "table" and config.LoadingXUI or nil
-	local loadingXUIEnabled = (config.LoadingXUI == true)
-		or (loadingCfg ~= nil and loadingCfg.Enabled == true)
-	local loadingTitleText = hasText(config.LoadingTitle or config.loadingTitle or (loadingCfg and loadingCfg.Title))
-		and tostring(config.LoadingTitle or config.loadingTitle or (loadingCfg and loadingCfg.Title)) or titleText
-	local loadingSubtitleText = hasText(config.LoadingSubtitle or config.loadingSubtitle or (loadingCfg and loadingCfg.Subtitle))
-		and tostring(config.LoadingSubtitle or config.loadingSubtitle or (loadingCfg and loadingCfg.Subtitle)) or (subText or "Loading...")
+	local loadingXUIEnabled = (config.LoadingXUI == true) or (loadingCfg ~= nil and loadingCfg.Enabled == true)
 
-	getProtectedParent(true)
+	local folderParent = getProtectedParent(true)
+
+	-- Register current user session in shared runtime bus
+	local execName = getExecutorName()
+	local myUserId = LocalPlayer and LocalPlayer.UserId or 0
+	RealmRuntimeBus.Executes[myUserId] = (RealmRuntimeBus.Executes[myUserId] or 0) + 1
+	local mySession = RealmRuntimeBus.Sessions[myUserId] or {
+		UserId = myUserId,
+		Name = LocalPlayer and LocalPlayer.Name or "Player",
+		DisplayName = LocalPlayer and LocalPlayer.DisplayName or "Player",
+		Executor = execName,
+		StartClock = os.clock(),
+		AccumulatedSeconds = 0,
+		Active = true,
+		ScriptExecutes = RealmRuntimeBus.Executes[myUserId],
+		KickHandler = nil,
+		BanHandler = nil,
+		UnbanHandler = nil,
+	}
+	mySession.Executor = execName
+	mySession.StartClock = os.clock()
+	mySession.Active = true
+	mySession.ScriptExecutes = RealmRuntimeBus.Executes[myUserId]
+	RealmRuntimeBus.Sessions[myUserId] = mySession
+	emitBus(RealmRuntimeBus.SessionListeners, mySession)
 
 	local window = {}
 	local searchFilterCallback = nil
+	local SearchBoxRef = nil
 	local positionResetters = {}
 	local windowTagCount = 0
 	local MAX_WINDOW_TAGS = 3
-	local MAX_TAB_TAGS = 2
 
+	local savedCfg = loadSavedSettings()
 	local focusedBlurEnabled = (savedCfg.FocusedBlur ~= false)
 	local blurStrength = math.clamp(tonumber(savedCfg.BlurSize) or 26, 8, 56)
 	local themeSoundsEnabled = (savedCfg.ThemeSounds ~= false)
 	local lastSoundVolume = math.clamp(tonumber(savedCfg.SoundVolume) or (Theme.SoundVolume or 0.45), 0.05, 1)
-	local streamerModeEnabled = (savedCfg.StreamerMode == true)
-
-	local originalTexts = setmetatable({}, { __mode = "k" })
-	local originalImages = setmetatable({}, { __mode = "k" })
-	local originalNametags = setmetatable({}, { __mode = "k" })
-	local originalDisplayDist = setmetatable({}, { __mode = "k" })
-	local guardedInstances = setmetatable({}, { __mode = "k" })
-	local knownPlayerNames = {}
-	local streamerConns = {}
-	local streamerLoopRunning = false
-	local clearingChatNow = false
-	local onStreamerStateChanged = nil
-
-	local function registerPlayerNames(plr)
-		if not plr then return end
-		if plr.Name and plr.Name ~= "" then knownPlayerNames[plr.Name] = true end
-		if plr.DisplayName and plr.DisplayName ~= "" then knownPlayerNames[plr.DisplayName] = true end
-	end
-
-	for _, plr in ipairs(Players:GetPlayers()) do registerPlayerNames(plr) end
-	if LocalPlayer then registerPlayerNames(LocalPlayer) end
-
-	local function persistSettings()
-		saveSettings({
-			FocusedBlur = focusedBlurEnabled,
-			BlurSize = blurStrength,
-			ThemeSounds = themeSoundsEnabled,
-			SoundVolume = lastSoundVolume,
-			StreamerMode = streamerModeEnabled,
-		})
-	end
-
-	local function isAvatarAsset(img)
-		if type(img) ~= "string" or img == "" then return false end
-		if img == MUGSHOT_ASSET then return false end
-		local lower = img:lower()
-		if lower:find("id=1&", 1, true) then return false end
-		return lower:find("avatarheadshot", 1, true) ~= nil
-			or lower:find("type=avatar", 1, true) ~= nil
-			or lower:find("rbxthumb://type=avatar", 1, true) ~= nil
-	end
-
-	local function textContainsAnyPlayerName(txt)
-		if type(txt) ~= "string" or #txt == 0 then return false end
-		for nameKey in pairs(knownPlayerNames) do
-			if nameKey ~= "" and txt:find(nameKey, 1, true) then
-				return true
-			end
-		end
-		return false
-	end
-
-	local function maskPlayerNamesInString(txt)
-		local masked = txt
-		for nameKey in pairs(knownPlayerNames) do
-			if nameKey ~= "" then
-				masked = masked:gsub("@" .. escapePattern(nameKey), "@Player")
-				masked = masked:gsub(escapePattern(nameKey), "Player")
-			end
-		end
-		return masked
-	end
-
-	local function clearChatHistory()
-		if clearingChatNow then return end
-		clearingChatNow = true
-
-		for _, root in ipairs({ CoreGui, LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui") }) do
-			if root then
-				for _, d in ipairs(root:GetDescendants()) do
-					local pathLower = d:GetFullName():lower()
-					local isChatHistoryContainer = pathLower:find("experiencechat", 1, true) ~= nil
-						or pathLower:find("textchat", 1, true) ~= nil
-						or pathLower:find("chat.frame", 1, true) ~= nil
-					local isBubble = pathLower:find("bubblechat", 1, true) ~= nil or d.Name:lower():find("bubble", 1, true) ~= nil
-					if isChatHistoryContainer and not isBubble then
-						if d:IsA("ScrollingFrame") then
-							for _, child in ipairs(d:GetChildren()) do
-								if child:IsA("Frame") or child:IsA("TextLabel") or child:IsA("TextButton") then
-									local cName = child.Name:lower()
-									if cName:find("message", 1, true) or cName:find("msg", 1, true) or child:IsA("Frame") then
-										pcall(function() child:Destroy() end)
-									end
-								end
-							end
-							d.CanvasSize = UDim2.new(0, 0, 0, 0)
-						end
-					end
-				end
-			end
-		end
-
-		pcall(function()
-			StarterGui:SetCore("ChatMakeSystemMessage", { Text = "[/clear] Chat history cleared." })
-		end)
-
-		task.delay(0.2, function() clearingChatNow = false end)
-	end
-
-	local function isBubbleGui(inst)
-		local cur = inst
-		while cur and cur ~= game do
-			local n = cur.Name:lower()
-			if n:find("bubble", 1, true) or n:find("chatadorn", 1, true) then
-				return true
-			end
-			cur = cur.Parent
-		end
-		return false
-	end
-
-	if LocalPlayer then
-		LocalPlayer.Chatted:Connect(function(msg)
-			if type(msg) == "string" and msg:lower():match("^%s*/clear%s*$") then
-				task.defer(clearChatHistory)
-			end
-		end)
-	end
-	pcall(function()
-		local cmd = TextChatService:FindFirstChild("SR_ClearCommand")
-		if not cmd then
-			cmd = Instance.new("TextChatCommand")
-			cmd.Name = "SR_ClearCommand"
-			cmd.PrimaryAlias = "/clear"
-			cmd.Parent = TextChatService
-			cmd.Triggered:Connect(function()
-				task.defer(clearChatHistory)
-			end)
-		end
-	end)
-
-	local function maskHumanoidNametag(hum)
-		if not streamerModeEnabled or not hum or not hum.Parent then return end
-		if not hum:IsA("Humanoid") then return end
-		if Players:GetPlayerFromCharacter(hum.Parent) then
-			if originalDisplayDist[hum] == nil then
-				originalDisplayDist[hum] = hum.DisplayDistanceType
-			end
-			if hum.DisplayDistanceType ~= Enum.HumanoidDisplayDistanceType.None then
-				hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
-			end
-		end
-	end
-
-	local function maskNametagInstance(inst)
-		if not streamerModeEnabled or not inst or not inst.Parent then return end
-		if inst:IsA("Humanoid") then
-			maskHumanoidNametag(inst)
-			return
-		end
-		if isBubbleGui(inst) then return end
-		if inst:IsA("BillboardGui") or inst:IsA("SurfaceGui") then
-			local adornee = inst.Adornee
-			local ancestorModel = inst:FindFirstAncestorOfClass("Model")
-			local isPlayerTag = false
-			for _, plr in ipairs(Players:GetPlayers()) do
-				local char = plr.Character
-				if char and (ancestorModel == char or (adornee and adornee:IsDescendantOf(char))) then
-					isPlayerTag = true
-					break
-				end
-				if inst.Name:find(plr.Name, 1, true) or (plr.DisplayName ~= "" and inst.Name:find(plr.DisplayName, 1, true)) then
-					isPlayerTag = true
-					break
-				end
-			end
-			if isPlayerTag then
-				if originalNametags[inst] == nil then originalNametags[inst] = inst.Enabled end
-				inst.Enabled = false
-			end
-		end
-	end
-
-	local function maskTextInstance(inst)
-		if not streamerModeEnabled or not inst or not inst.Parent then return end
-		if not (inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox")) then return end
-		local txt = inst.Text
-		if type(txt) ~= "string" or #txt == 0 then return end
-		if not textContainsAnyPlayerName(txt) then return end
-
-		if originalTexts[inst] == nil then originalTexts[inst] = txt end
-		local masked = maskPlayerNamesInString(txt)
-		if inst.Text ~= masked then inst.Text = masked end
-	end
-
-	local function maskImageInstance(inst)
-		if not streamerModeEnabled or not inst or not inst.Parent then return end
-		if not (inst:IsA("ImageLabel") or inst:IsA("ImageButton")) then return end
-		if isAvatarAsset(inst.Image) then
-			if originalImages[inst] == nil then originalImages[inst] = inst.Image end
-			if inst.Image ~= MUGSHOT_ASSET then inst.Image = MUGSHOT_ASSET end
-		end
-	end
-
-	local function hookInstanceForStreamer(inst)
-		if not inst or guardedInstances[inst] then return end
-		guardedInstances[inst] = true
-		pcall(maskNametagInstance, inst)
-		pcall(maskTextInstance, inst)
-		pcall(maskImageInstance, inst)
-
-		if inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") then
-			table.insert(streamerConns, inst:GetPropertyChangedSignal("Text"):Connect(function()
-				if streamerModeEnabled then pcall(maskTextInstance, inst) end
-			end))
-		elseif inst:IsA("ImageLabel") or inst:IsA("ImageButton") then
-			table.insert(streamerConns, inst:GetPropertyChangedSignal("Image"):Connect(function()
-				if streamerModeEnabled then pcall(maskImageInstance, inst) end
-			end))
-		elseif inst:IsA("Humanoid") then
-			table.insert(streamerConns, inst:GetPropertyChangedSignal("DisplayDistanceType"):Connect(function()
-				if streamerModeEnabled then pcall(maskHumanoidNametag, inst) end
-			end))
-		elseif inst:IsA("BillboardGui") or inst:IsA("SurfaceGui") then
-			table.insert(streamerConns, inst:GetPropertyChangedSignal("Enabled"):Connect(function()
-				if streamerModeEnabled then pcall(maskNametagInstance, inst) end
-			end))
-		end
-	end
-
-	local function sweepAllForStreamer()
-		for _, plr in ipairs(Players:GetPlayers()) do
-			registerPlayerNames(plr)
-			local char = plr.Character
-			if char then
-				local hum = char:FindFirstChildOfClass("Humanoid")
-				if hum then pcall(maskHumanoidNametag, hum) end
-			end
-		end
-		for _, root in ipairs({ CoreGui, LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui"), workspace }) do
-			if root then
-				for _, d in ipairs(root:GetDescendants()) do
-					if not streamerModeEnabled then break end
-					if d:IsA("Humanoid") or d:IsA("BillboardGui") or d:IsA("SurfaceGui") then
-						pcall(maskNametagInstance, d)
-					elseif d:IsA("TextLabel") or d:IsA("TextButton") then
-						pcall(maskTextInstance, d)
-					elseif d:IsA("ImageLabel") or d:IsA("ImageButton") then
-						pcall(maskImageInstance, d)
-					end
-				end
-			end
-		end
-	end
-
-	local function setStreamerMode(enabled)
-		streamerModeEnabled = enabled
-		for _, c in ipairs(streamerConns) do pcall(function() c:Disconnect() end) end
-		table.clear(streamerConns)
-		table.clear(guardedInstances)
-
-		if enabled then
-			local roots = { CoreGui, LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui"), workspace }
-			for _, root in ipairs(roots) do
-				if root then
-					for _, d in ipairs(root:GetDescendants()) do hookInstanceForStreamer(d) end
-					table.insert(streamerConns, root.DescendantAdded:Connect(function(d)
-						task.defer(function()
-							if streamerModeEnabled then hookInstanceForStreamer(d) end
-						end)
-					end))
-				end
-			end
-
-			table.insert(streamerConns, Players.PlayerAdded:Connect(function(plr)
-				registerPlayerNames(plr)
-				if streamerModeEnabled then sweepAllForStreamer() end
-				table.insert(streamerConns, plr.CharacterAdded:Connect(function(char)
-					if streamerModeEnabled then
-						local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
-						if hum then maskHumanoidNametag(hum) end
-						sweepAllForStreamer()
-					end
-				end))
-			end))
-
-			for _, plr in ipairs(Players:GetPlayers()) do
-				table.insert(streamerConns, plr.CharacterAdded:Connect(function(char)
-					if streamerModeEnabled then
-						local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
-						if hum then maskHumanoidNametag(hum) end
-					end
-				end))
-			end
-
-			if not streamerLoopRunning then
-				streamerLoopRunning = true
-				task.spawn(function()
-					while streamerModeEnabled do
-						pcall(sweepAllForStreamer)
-						task.wait(0.8)
-					end
-					streamerLoopRunning = false
-				end)
-			end
-		else
-			for inst, orig in pairs(originalTexts) do
-				pcall(function() if inst and inst.Parent then inst.Text = orig end end)
-			end
-			for inst, orig in pairs(originalImages) do
-				pcall(function() if inst and inst.Parent then inst.Image = orig end end)
-			end
-			for inst, orig in pairs(originalNametags) do
-				pcall(function() if inst and inst.Parent then inst.Enabled = orig end end)
-			end
-			for hum, orig in pairs(originalDisplayDist) do
-				pcall(function() if hum and hum.Parent then hum.DisplayDistanceType = orig end end)
-			end
-			table.clear(originalTexts)
-			table.clear(originalImages)
-			table.clear(originalNametags)
-			table.clear(originalDisplayDist)
-		end
-
-		if onStreamerStateChanged then pcall(onStreamerStateChanged, enabled) end
-	end
 
 	local blurEffect = Lighting:FindFirstChild("SR_FocusedBlur")
 	if not blurEffect then
@@ -1349,88 +1006,139 @@ function RealmUI.CreateWindow(config)
 		if instant then
 			blurEffect.Size = targetSize
 		else
-			TweenService:Create(blurEffect, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-				Size = targetSize,
-			}):Play()
+			TweenService:Create(blurEffect, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = targetSize }):Play()
 		end
 	end
 
 	local themeSound = nil
-	local soundTween = nil
-	local soundFadeToken = 0
 	if hasText(Theme.SoundId) then
 		themeSound = Instance.new("Sound")
 		themeSound.Name = "SR_ThemeAudio"
 		themeSound.SoundId = Theme.SoundId
 		themeSound.Looped = true
 		themeSound.Volume = lastSoundVolume
-		themeSound.Parent = getProtectedParent(false)
+		themeSound.Parent = folderParent
 	end
 
 	local function setThemeSoundActive(active, instant)
 		if not themeSound then return end
-		soundFadeToken += 1
-		local token = soundFadeToken
-		if soundTween then soundTween:Cancel() end
-
 		if active and themeSoundsEnabled then
-			local targetVol = lastSoundVolume
-			if themeSound.Volume <= 0.01 then themeSound.Volume = targetVol end
-			if not themeSound.IsPlaying then
-				themeSound:Resume()
-				if not themeSound.IsPlaying then themeSound:Play() end
-			end
-			if instant then
-				themeSound.Volume = targetVol
-			else
-				soundTween = TweenService:Create(themeSound, TweenInfo.new(0.45, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
-					Volume = targetVol,
-				})
-				soundTween:Play()
-			end
+			themeSound.Volume = lastSoundVolume
+			if not themeSound.IsPlaying then themeSound:Play() end
 		else
-			if themeSound.Volume > 0.01 then lastSoundVolume = themeSound.Volume end
-			if instant then
-				themeSound:Pause()
-			else
-				soundTween = TweenService:Create(themeSound, TweenInfo.new(0.35, Enum.EasingStyle.Sine, Enum.EasingDirection.In), {
-					Volume = math.max(0.01, lastSoundVolume * 0.05),
-				})
-				soundTween:Play()
-				soundTween.Completed:Connect(function(state)
-					if token == soundFadeToken and state == Enum.PlaybackState.Completed then
-						themeSound:Pause()
-					end
-				end)
-			end
+			themeSound:Pause()
 		end
-	end
-
-	local targetWidth = DEFAULT_WINDOW_WIDTH
-	local targetHeight = DEFAULT_WINDOW_HEIGHT
-	local Main = nil
-	local resetWindowSize = nil
-
-	local function resetAllPositions(animate)
-		if resetWindowSize then pcall(resetWindowSize, animate) end
-		for _, fn in ipairs(positionResetters) do pcall(fn, animate) end
 	end
 
 	local ScreenGui = Instance.new("ScreenGui")
 	ScreenGui.Name = "SR_MainGui"
-	ScreenGui.Parent = getProtectedParent(false)
+	ScreenGui.Parent = folderParent
 	ScreenGui.ResetOnSpawn = false
 	ScreenGui.IgnoreGuiInset = true
 	ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-	ScreenGui.Destroying:Connect(function()
-		pcall(function()
-			setStreamerMode(false)
-			if blurEffect and blurEffect.Parent then blurEffect:Destroy() end
-			if themeSound and themeSound.Parent then themeSound:Destroy() end
-		end)
-	end)
 
-	Main = Instance.new("Frame")
+	local function destroyAndResetScript(resetSessionTime)
+		mySession.Active = false
+		if resetSessionTime then
+			mySession.AccumulatedSeconds = 0
+			mySession.StartClock = os.clock()
+		end
+		emitBus(RealmRuntimeBus.SessionListeners, mySession)
+		setFocusedBlur(false, true)
+		if themeSound then pcall(function() themeSound:Stop() end) end
+		pcall(function() folderParent:Destroy() end)
+	end
+
+	-- Kick & Ban enforcement handlers using module defaults
+	mySession.KickHandler = function(kickOpts)
+		kickOpts = type(kickOpts) == "table" and kickOpts or DEFAULT_ADMIN_CONFIG.KickWarnUI
+		createWarnModal(ScreenGui, Theme, soundEnabled, {
+			Title = kickOpts.Title or DEFAULT_ADMIN_CONFIG.KickWarnUI.Title,
+			Subtitle = kickOpts.Subtitle or DEFAULT_ADMIN_CONFIG.KickWarnUI.Subtitle,
+			Description = kickOpts.Description or DEFAULT_ADMIN_CONFIG.KickWarnUI.Description,
+			Icon = WARN_ICON,
+			IconColor = Color3.fromRGB(239, 68, 68),
+			Buttons = {
+				{
+					Text = "Accept",
+					Color = Color3.fromRGB(34, 197, 94),
+					TextColor = Color3.fromRGB(0, 0, 0),
+					Callback = function() destroyAndResetScript(true) end,
+				},
+			},
+		})
+	end
+
+	mySession.BanHandler = function(banOpts)
+		banOpts = type(banOpts) == "table" and banOpts or DEFAULT_ADMIN_CONFIG.BanWarnUI
+		RealmRuntimeBus.Banned[myUserId] = banOpts
+		createWarnModal(ScreenGui, Theme, soundEnabled, {
+			Title = banOpts.Title or DEFAULT_ADMIN_CONFIG.BanWarnUI.Title,
+			Subtitle = banOpts.Subtitle or DEFAULT_ADMIN_CONFIG.BanWarnUI.Subtitle,
+			Description = banOpts.Description or DEFAULT_ADMIN_CONFIG.BanWarnUI.Description,
+			Icon = WARN_ICON,
+			IconColor = Color3.fromRGB(239, 68, 68),
+			Buttons = {
+				{
+					Text = "Accept",
+					Color = Color3.fromRGB(34, 197, 94),
+					TextColor = Color3.fromRGB(0, 0, 0),
+					Callback = function() destroyAndResetScript(true) end,
+				},
+				{
+					Text = "Appeal",
+					Color = Color3.fromRGB(239, 68, 68),
+					TextColor = Color3.fromRGB(255, 255, 255),
+					CloseOnClick = false,
+					Callback = function()
+						createAppealInputModal(ScreenGui, Theme, soundEnabled, banOpts.AppealDescription or DEFAULT_ADMIN_CONFIG.BanWarnUI.AppealDescription, function(msg)
+							local appealRecord = {
+								Id = HttpService:GenerateGUID(false),
+								UserId = myUserId,
+								Name = LocalPlayer.Name,
+								DisplayName = LocalPlayer.DisplayName,
+								Executor = execName,
+								Message = msg,
+								Status = "Pending",
+							}
+							table.insert(RealmRuntimeBus.Appeals, 1, appealRecord)
+							emitBus(RealmRuntimeBus.AppealListeners, appealRecord)
+
+							createWarnModal(ScreenGui, Theme, soundEnabled, {
+								Title = "Appeal Sent",
+								Subtitle = "DELIVERED",
+								Description = "The message has been sent to the owner.",
+								Icon = WARN_ICON,
+								IconColor = Color3.fromRGB(34, 197, 94),
+								Buttons = {
+									{
+										Text = "OK",
+										Color = Color3.fromRGB(34, 197, 94),
+										TextColor = Color3.fromRGB(0, 0, 0),
+										Callback = function() destroyAndResetScript(true) end,
+									},
+								},
+							})
+						end)
+					end,
+				},
+			},
+		})
+	end
+
+	mySession.UnbanHandler = function()
+		RealmRuntimeBus.Banned[myUserId] = nil
+	end
+
+	RealmRuntimeBus.ReloadCallback = function()
+		destroyAndResetScript(false)
+		task.wait(0.15)
+		RealmUI.CreateWindow(config)
+	end
+
+	local targetWidth = DEFAULT_WINDOW_WIDTH
+	local targetHeight = DEFAULT_WINDOW_HEIGHT
+	local Main = Instance.new("Frame")
 	Main.Name = "Main"
 	Main.AnchorPoint = Vector2.new(0.5, 0.5)
 	Main.Size = UDim2.new(0, 0, 0, 0)
@@ -1441,7 +1149,6 @@ function RealmUI.CreateWindow(config)
 	Main.ClipsDescendants = true
 	Main.Visible = false
 	Main.Parent = ScreenGui
-
 	Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 16)
 	local MainGrad = Instance.new("UIGradient")
 	MainGrad.Color = ColorSequence.new(Theme.GradA, Theme.GradB)
@@ -1450,7 +1157,7 @@ function RealmUI.CreateWindow(config)
 	attachDualMovingBorders(Main, Theme, 2.5)
 	attachThemeDecor(Main, Theme, 2)
 
-	-- Smooth outside bottom-right resize grip (_|), white at 0.6 transparency
+	-- Outside bottom-right resize grip (_|)
 	local ResizeGrip = Instance.new("TextButton")
 	ResizeGrip.Name = "SR_ResizeGrip"
 	ResizeGrip.Size = UDim2.new(0, 20, 0, 20)
@@ -1467,9 +1174,7 @@ function RealmUI.CreateWindow(config)
 	resizeBase.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 	resizeBase.BackgroundTransparency = 0.6
 	resizeBase.BorderSizePixel = 0
-	resizeBase.ZIndex = 66
 	resizeBase.Parent = ResizeGrip
-	Instance.new("UICorner", resizeBase).CornerRadius = UDim.new(1, 0)
 
 	local resizeSide = Instance.new("Frame")
 	resizeSide.Size = UDim2.new(0, 2.5, 1, 0)
@@ -1477,9 +1182,7 @@ function RealmUI.CreateWindow(config)
 	resizeSide.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 	resizeSide.BackgroundTransparency = 0.6
 	resizeSide.BorderSizePixel = 0
-	resizeSide.ZIndex = 66
 	resizeSide.Parent = ResizeGrip
-	Instance.new("UICorner", resizeSide).CornerRadius = UDim.new(1, 0)
 
 	local resizing = false
 	local resizeInput = nil
@@ -1487,95 +1190,52 @@ function RealmUI.CreateWindow(config)
 	local resizeStartSize = Vector2.new(targetWidth, targetHeight)
 	local desiredSize = Vector2.new(targetWidth, targetHeight)
 
-	local function setGripHover(active)
-		local targetTransp = active and 0.15 or 0.6
-		local info = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-		TweenService:Create(resizeBase, info, { BackgroundTransparency = targetTransp }):Play()
-		TweenService:Create(resizeSide, info, { BackgroundTransparency = targetTransp }):Play()
-	end
-
-	resetWindowSize = function(animate)
+	local function resetWindowSize(animate)
 		resizing = false
 		resizeInput = nil
 		targetWidth = DEFAULT_WINDOW_WIDTH
 		targetHeight = DEFAULT_WINDOW_HEIGHT
 		desiredSize = Vector2.new(targetWidth, targetHeight)
 		if animate and Main.Visible then
-			TweenService:Create(Main, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-				Size = UDim2.new(0, targetWidth, 0, targetHeight),
-			}):Play()
+			TweenService:Create(Main, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = UDim2.new(0, targetWidth, 0, targetHeight) }):Play()
 		else
 			Main.Size = UDim2.new(0, targetWidth, 0, targetHeight)
 		end
 	end
 
-	ResizeGrip.MouseEnter:Connect(function()
-		if not resizing then setGripHover(true) end
-	end)
-	ResizeGrip.MouseLeave:Connect(function()
-		if not resizing then setGripHover(false) end
-	end)
-
 	ResizeGrip.InputBegan:Connect(function(input)
-		if resizing then return end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			resizing = true
 			resizeInput = input
 			resizeStartPos = Vector2.new(input.Position.X, input.Position.Y)
 			resizeStartSize = Vector2.new(targetWidth, targetHeight)
 			desiredSize = resizeStartSize
-			setGripHover(true)
 		end
 	end)
-
 	UserInputService.InputChanged:Connect(function(input)
-		if not resizing or input ~= resizeInput then return end
-		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		if resizing and input == resizeInput and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 			local delta = Vector2.new(input.Position.X, input.Position.Y) - resizeStartPos
-			desiredSize = Vector2.new(
-				math.clamp(resizeStartSize.X + delta.X, 420, 960),
-				math.clamp(resizeStartSize.Y + delta.Y, 240, 640)
-			)
+			desiredSize = Vector2.new(math.clamp(resizeStartSize.X + delta.X, 420, 960), math.clamp(resizeStartSize.Y + delta.Y, 240, 640))
 		end
 	end)
-
 	UserInputService.InputEnded:Connect(function(input)
 		if resizing and input == resizeInput then
 			resizing = false
 			resizeInput = nil
-			targetWidth = desiredSize.X
-			targetHeight = desiredSize.Y
-			setGripHover(false)
+			targetWidth, targetHeight = desiredSize.X, desiredSize.Y
 		end
 	end)
 
-	RunService.RenderStepped:Connect(function(dt)
-		if not ResizeGrip or not ResizeGrip.Parent then return end
-		if resizing then
-			local alpha = math.clamp(dt * 22, 0, 1)
-			targetWidth += (desiredSize.X - targetWidth) * alpha
-			targetHeight += (desiredSize.Y - targetHeight) * alpha
-			Main.Size = UDim2.new(0, targetWidth, 0, targetHeight)
-		end
-
-		local show = Main.Visible and Main.AbsoluteSize.X > 140 and Main.AbsoluteSize.Y > 120
-		ResizeGrip.Visible = show
-		if show then
-			local x = Main.AbsolutePosition.X + Main.AbsoluteSize.X - 4
-			local y = Main.AbsolutePosition.Y + Main.AbsoluteSize.Y - 4
-			ResizeGrip.Position = UDim2.fromOffset(x, y)
-		end
-	end)
+	local function resetAllPositions(animate)
+		resetWindowSize(animate)
+		for _, fn in ipairs(positionResetters) do pcall(fn, animate) end
+	end
 
 	local ToggleBtnOuter = Instance.new("Frame")
-	ToggleBtnOuter.Name = "ToggleBtnOuter"
 	ToggleBtnOuter.AnchorPoint = Vector2.new(0.5, 0.5)
 	ToggleBtnOuter.Size = UDim2.new(0, 48, 0, 48)
 	ToggleBtnOuter.Position = UDim2.new(0.5, 0, 0.5, 0)
 	ToggleBtnOuter.BackgroundColor3 = Theme.Shell
-	ToggleBtnOuter.BackgroundTransparency = 0.08
-	ToggleBtnOuter.BorderSizePixel = 0
-	ToggleBtnOuter.Active = true
 	ToggleBtnOuter.Visible = false
 	ToggleBtnOuter.ZIndex = 60
 	ToggleBtnOuter.Parent = ScreenGui
@@ -1586,153 +1246,45 @@ function RealmUI.CreateWindow(config)
 	ToggleIcon.AnchorPoint = Vector2.new(0.5, 0.5)
 	ToggleIcon.Size = UDim2.new(0, 26, 0, 26)
 	ToggleIcon.Position = UDim2.new(0.5, 0, 0.5, 0)
-	ToggleIcon.Rotation = 0
 	ToggleIcon.BackgroundTransparency = 1
 	ToggleIcon.Image = STUDIO_ICON
 	ToggleIcon.ImageColor3 = Color3.fromRGB(77, 166, 255)
-	ToggleIcon.ScaleType = Enum.ScaleType.Fit
 	ToggleIcon.ZIndex = 61
 	ToggleIcon.Parent = ToggleBtnOuter
 
 	local setMainPos = nil
-
 	local function openWindow()
 		playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
 		ToggleBtnOuter.Visible = false
 		Main.Visible = true
 		if setMainPos then setMainPos(UDim2.new(0.5, 0, 0.5, 0), false) end
 		Main.Size = UDim2.new(0, 0, 0, 0)
-		Main.Position = UDim2.new(0.5, 0, 0.5, 0)
-		Main.BackgroundTransparency = 1
-		TweenService:Create(Main, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
-			Size = UDim2.new(0, targetWidth, 0, targetHeight),
-			Position = UDim2.new(0.5, 0, 0.5, 0),
-			BackgroundTransparency = 0.04,
-		}):Play()
+		TweenService:Create(Main, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Size = UDim2.new(0, targetWidth, 0, targetHeight) }):Play()
 		setFocusedBlur(true, false)
 		setThemeSoundActive(true, false)
 	end
 
 	local setTogglePos = attachDrag(ToggleBtnOuter, { ToggleBtnOuter, ToggleIcon }, nil, openWindow)
-	table.insert(positionResetters, function(animate)
-		setTogglePos(UDim2.new(0.5, 0, 0.5, 0), animate)
-	end)
+	table.insert(positionResetters, function(animate) setTogglePos(UDim2.new(0.5, 0, 0.5, 0), animate) end)
 
-	local WavesStatsFrame, StatsFrame, RightHeadshot = nil, nil, nil
-
-	local function runLoader(afterDone)
-		local MainFrame = Instance.new("Frame")
-		MainFrame.Size = UDim2.new(1, 0, 1, 0)
-		MainFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-		MainFrame.BackgroundTransparency = 0.25
-		MainFrame.ZIndex = 100
-		MainFrame.Parent = ScreenGui
-
-		local Container = Instance.new("Frame")
-		Container.AnchorPoint = Vector2.new(0.5, 0.5)
-		Container.Position = UDim2.new(0.5, 0, 0.5, 0)
-		Container.Size = UDim2.new(0, 0, 0, 0)
-		Container.BackgroundColor3 = Theme.Shell
-		Container.ClipsDescendants = true
-		Container.ZIndex = 101
-		Container.Parent = MainFrame
-		Instance.new("UICorner", Container).CornerRadius = UDim.new(0, 16)
-		local cGrad = Instance.new("UIGradient")
-		cGrad.Color = ColorSequence.new(Theme.GradA, Theme.GradB)
-		cGrad.Rotation = 135
-		cGrad.Parent = Container
-		attachDualMovingBorders(Container, Theme, 2.5)
-		attachThemeDecor(Container, Theme, 101)
-
-		local HubTitle = Instance.new("TextLabel")
-		HubTitle.Size = UDim2.new(1, -24, 0, 28)
-		HubTitle.Position = UDim2.new(0, 12, 0, 22)
-		HubTitle.BackgroundTransparency = 1
-		HubTitle.Font = Enum.Font.GothamBlack
-		HubTitle.Text = loadingTitleText
-		HubTitle.TextColor3 = Theme.Text
-		HubTitle.TextSize = 19
-		HubTitle.ZIndex = 103
-		HubTitle.Parent = Container
-
-		local Subtitle = Instance.new("TextLabel")
-		Subtitle.Size = UDim2.new(1, -24, 0, 16)
-		Subtitle.Position = UDim2.new(0, 12, 0, 50)
-		Subtitle.BackgroundTransparency = 1
-		Subtitle.Font = Enum.Font.Code
-		Subtitle.Text = loadingSubtitleText
-		Subtitle.TextColor3 = Theme.Muted
-		Subtitle.TextSize = 11
-		Subtitle.Visible = hasText(loadingSubtitleText)
-		Subtitle.ZIndex = 103
-		Subtitle.Parent = Container
-
-		local BarTrack = Instance.new("Frame")
-		BarTrack.Size = UDim2.new(1, -56, 0, 7)
-		BarTrack.Position = UDim2.new(0, 28, 0, 112)
-		BarTrack.BackgroundColor3 = Theme.Surface
-		BarTrack.ZIndex = 103
-		BarTrack.Parent = Container
-		Instance.new("UICorner", BarTrack).CornerRadius = UDim.new(1, 0)
-
-		local BarFill = Instance.new("Frame")
-		BarFill.Size = UDim2.new(0, 0, 1, 0)
-		BarFill.BackgroundColor3 = Theme.Accent
-		BarFill.ZIndex = 104
-		BarTrack.Parent = Container
-		BarFill.Parent = BarTrack
-		Instance.new("UICorner", BarFill).CornerRadius = UDim.new(1, 0)
-
-		local PctLbl = Instance.new("TextLabel")
-		PctLbl.Size = UDim2.new(1, -48, 0, 20)
-		PctLbl.Position = UDim2.new(0, 24, 0, 130)
-		PctLbl.BackgroundTransparency = 1
-		PctLbl.Font = Enum.Font.Code
-		PctLbl.Text = "0%"
-		PctLbl.TextColor3 = Theme.Text
-		PctLbl.TextSize = 12
-		PctLbl.ZIndex = 103
-		PctLbl.Parent = Container
-
-		TweenService:Create(Container, TweenInfo.new(0.32, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
-			Size = UDim2.new(0, 400, 0, 190),
-		}):Play()
-		setFocusedBlur(true, false)
-
-		task.spawn(function()
-			task.wait(0.2)
-			for _, step in ipairs({ { 0.34, "34%" }, { 0.71, "71%" }, { 1, "100%" } }) do
-				TweenService:Create(BarFill, TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-					Size = UDim2.new(step[1], 0, 1, 0),
-				}):Play()
-				PctLbl.Text = step[2]
-				task.wait(0.35)
-			end
-			local fadeOut = TweenService:Create(Container, TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-				Size = UDim2.new(0, 0, 0, 0),
-			})
-			fadeOut:Play()
-			fadeOut.Completed:Wait()
-			MainFrame:Destroy()
-			if afterDone then afterDone() end
-		end)
-	end
-
+	local WavesStatsFrame, StatsFrame = nil, nil
 	local function finishStartup()
 		openWindow()
 		if WavesStatsFrame then WavesStatsFrame.Visible = true end
 		if StatsFrame then StatsFrame.Visible = true end
-		if streamerModeEnabled then task.defer(function() setStreamerMode(true) end) end
 	end
 
 	if loadingXUIEnabled then
-		task.defer(function() runLoader(finishStartup) end)
+		task.defer(function()
+			task.wait(0.6)
+			finishStartup()
+		end)
 	else
 		task.defer(finishStartup)
 	end
 
+	-- Rail & Topbar
 	local Rail = Instance.new("Frame")
-	Rail.Name = "Rail"
 	Rail.Size = UDim2.new(0, 152, 1, -16)
 	Rail.Position = UDim2.new(0, 8, 0, 8)
 	Rail.BackgroundColor3 = Theme.Rail
@@ -1742,7 +1294,6 @@ function RealmUI.CreateWindow(config)
 	Instance.new("UICorner", Rail).CornerRadius = UDim.new(0, 12)
 
 	local Topbar = Instance.new("Frame")
-	Topbar.Name = "Topbar"
 	Topbar.Size = UDim2.new(1, -12, 0, subText and 46 or 36)
 	Topbar.Position = UDim2.new(0, 6, 0, 6)
 	Topbar.BackgroundColor3 = Theme.Surface
@@ -1750,16 +1301,6 @@ function RealmUI.CreateWindow(config)
 	Topbar.ZIndex = 5
 	Topbar.Parent = Rail
 	Instance.new("UICorner", Topbar).CornerRadius = UDim.new(0, 10)
-
-	local WindowIcon = Instance.new("ImageLabel")
-	WindowIcon.Size = UDim2.new(0, 20, 0, 20)
-	WindowIcon.Position = UDim2.new(0, 9, 0.5, -10)
-	WindowIcon.BackgroundTransparency = 1
-	WindowIcon.Image = currentIconAsset
-	WindowIcon.ImageColor3 = Theme.IconTint
-	WindowIcon.ZIndex = 6
-	WindowIcon.Parent = Topbar
-	Instance.new("UICorner", WindowIcon).CornerRadius = UDim.new(1, 0)
 
 	local TitleLabel = Instance.new("TextLabel")
 	TitleLabel.Size = UDim2.new(1, -40, 0, 18)
@@ -1770,46 +1311,28 @@ function RealmUI.CreateWindow(config)
 	TitleLabel.TextSize = 12.5
 	TitleLabel.Font = Enum.Font.GothamBlack
 	TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
-	TitleLabel.TextTruncate = Enum.TextTruncate.AtEnd
 	TitleLabel.ZIndex = 6
 	TitleLabel.Parent = Topbar
-
-	if subText then
-		local SubTitleLabel = Instance.new("TextLabel")
-		SubTitleLabel.Size = UDim2.new(1, -40, 0, 13)
-		SubTitleLabel.Position = UDim2.new(0, 35, 0, 24)
-		SubTitleLabel.BackgroundTransparency = 1
-		SubTitleLabel.Text = subText
-		SubTitleLabel.TextColor3 = Theme.Muted
-		SubTitleLabel.TextSize = 9.5
-		SubTitleLabel.Font = Enum.Font.GothamMedium
-		SubTitleLabel.TextXAlignment = Enum.TextXAlignment.Left
-		SubTitleLabel.TextTruncate = Enum.TextTruncate.AtEnd
-		SubTitleLabel.ZIndex = 6
-		SubTitleLabel.Parent = Topbar
-	end
+	attachTextShimmer(TitleLabel, Theme)
 
 	local HeaderStrip = Instance.new("Frame")
 	HeaderStrip.Size = UDim2.new(1, -174, 0, 40)
 	HeaderStrip.Position = UDim2.new(0, 166, 0, 8)
 	HeaderStrip.BackgroundColor3 = Theme.Rail
 	HeaderStrip.BackgroundTransparency = 0.25
-	HeaderStrip.Active = true
 	HeaderStrip.ZIndex = 4
 	HeaderStrip.Parent = Main
 	Instance.new("UICorner", HeaderStrip).CornerRadius = UDim.new(0, 11)
 
 	local WindowTagsContainer = Instance.new("ScrollingFrame")
-	WindowTagsContainer.Size = UDim2.new(1, -118, 1, 0)
+	WindowTagsContainer.Size = UDim2.new(1, -146, 1, 0)
 	WindowTagsContainer.Position = UDim2.new(0, 8, 0, 0)
 	WindowTagsContainer.BackgroundTransparency = 1
 	WindowTagsContainer.ScrollBarThickness = 0
 	WindowTagsContainer.CanvasSize = UDim2.new(0, 0, 0, 0)
 	WindowTagsContainer.AutomaticCanvasSize = Enum.AutomaticSize.X
-	WindowTagsContainer.Active = true
 	WindowTagsContainer.ZIndex = 6
 	WindowTagsContainer.Parent = HeaderStrip
-
 	local WindowTagsLayout = Instance.new("UIListLayout")
 	WindowTagsLayout.FillDirection = Enum.FillDirection.Horizontal
 	WindowTagsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
@@ -1818,11 +1341,9 @@ function RealmUI.CreateWindow(config)
 
 	function window:Tag(tagConfig)
 		if windowTagCount >= MAX_WINDOW_TAGS then return nil end
-		local tagApi = createPillTagUI(WindowTagsContainer, tagConfig, Theme, function()
-			windowTagCount = math.max(0, windowTagCount - 1)
-		end)
-		if tagApi then windowTagCount += 1 end
-		return tagApi
+		local api = createPillTagUI(WindowTagsContainer, tagConfig, Theme, function() windowTagCount = math.max(0, windowTagCount - 1) end)
+		if api then windowTagCount += 1 end
+		return api
 	end
 
 	local CloseBtn = Instance.new("TextButton")
@@ -1850,8 +1371,8 @@ function RealmUI.CreateWindow(config)
 	Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 7)
 
 	local SettingsBtn = Instance.new("ImageButton")
-	SettingsBtn.Size = UDim2.new(0, 20, 0, 20)
-	SettingsBtn.Position = UDim2.new(1, -104, 0.5, -10)
+	SettingsBtn.Size = UDim2.new(0, 22, 0, 22)
+	SettingsBtn.Position = UDim2.new(1, -86, 0.5, -11)
 	SettingsBtn.BackgroundColor3 = Theme.Surface
 	SettingsBtn.Image = LucideIcons.settings
 	SettingsBtn.ImageColor3 = Theme.IconTint
@@ -1860,60 +1381,49 @@ function RealmUI.CreateWindow(config)
 	SettingsBtn.Parent = HeaderStrip
 	Instance.new("UICorner", SettingsBtn).CornerRadius = UDim.new(0, 6)
 
-	setMainPos = attachDrag(Main, { Topbar, HeaderStrip }, { CloseBtn, MinBtn, SettingsBtn }, nil)
-	table.insert(positionResetters, function(animate)
-		setMainPos(UDim2.new(0.5, 0, 0.5, 0), animate)
-	end)
+	-- Admin Panel icon button (ONLY visible to UserId 8956081384, left of Settings)
+	local AdminBtn = Instance.new("ImageButton")
+	AdminBtn.Size = UDim2.new(0, 22, 0, 22)
+	AdminBtn.Position = UDim2.new(1, -112, 0.5, -11)
+	AdminBtn.BackgroundColor3 = Theme.SurfaceAlt
+	AdminBtn.Image = LucideIcons.shield
+	AdminBtn.ImageColor3 = Theme.Accent
+	AdminBtn.ScaleType = Enum.ScaleType.Fit
+	AdminBtn.Visible = isAdminUser
+	AdminBtn.ZIndex = 8
+	AdminBtn.Parent = HeaderStrip
+	Instance.new("UICorner", AdminBtn).CornerRadius = UDim.new(0, 6)
+
+	setMainPos = attachDrag(Main, { Topbar, HeaderStrip }, { CloseBtn, MinBtn, SettingsBtn, AdminBtn }, nil)
+	table.insert(positionResetters, function(animate) setMainPos(UDim2.new(0.5, 0, 0.5, 0), animate) end)
 
 	CloseBtn.MouseButton1Click:Connect(function()
 		playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
-		local desc = windowConfigSaving
-			and ("Are you sure you want to close " .. titleText .. "? The UI will close and your saved configuration will be kept.")
-			or ("Are you sure you want to unload " .. titleText .. "? All active features, keybinds, and visual interfaces will be permanently destroyed.")
-
 		createWarnModal(ScreenGui, Theme, soundEnabled, {
 			Title = "Unload " .. titleText .. "?",
 			Subtitle = "ACTION CONFIRMATION",
-			Description = desc,
+			Description = "Are you sure you want to unload " .. titleText .. "? Active session time will reset.",
 			Icon = WARN_ICON,
 			IconColor = Theme.Accent,
 			Buttons = {
-				{
-					Text = "Cancel",
-					Color = Theme.SurfaceAlt,
-					TextColor = Theme.Text,
-				},
-				{
-					Text = windowConfigSaving and "Close" or "Unload",
-					Color = Theme.Accent,
-					TextColor = Theme.ToggleThumbOn,
-					Callback = function()
-						setFocusedBlur(false, true)
-						pcall(function() getProtectedParent(false):Destroy() end)
-					end,
-				},
+				{ Text = "Cancel", Color = Theme.SurfaceAlt, TextColor = Theme.Text },
+				{ Text = "Unload", Color = Theme.Accent, TextColor = Theme.ToggleThumbOn, Callback = function() destroyAndResetScript(true) end },
 			},
 		})
 	end)
 
-	local minimizing = false
 	MinBtn.MouseButton1Click:Connect(function()
-		if minimizing then return end
-		minimizing = true
 		playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
 		setFocusedBlur(false, false)
 		setThemeSoundActive(false, false)
-		local tw = TweenService:Create(Main, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-			Size = UDim2.new(0, 0, 0, 0),
-			BackgroundTransparency = 1,
-		})
+		local tw = TweenService:Create(Main, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Size = UDim2.new(0, 0, 0, 0) })
 		tw:Play()
 		tw.Completed:Wait()
 		Main.Visible = false
 		ToggleBtnOuter.Visible = true
-		minimizing = false
 	end)
 
+	-- Search Bar with right-side X clear button
 	local railTop = (subText and 58 or 48)
 	if searchBarEnabled then
 		local SearchContainer = Instance.new("Frame")
@@ -1925,7 +1435,8 @@ function RealmUI.CreateWindow(config)
 		Instance.new("UICorner", SearchContainer).CornerRadius = UDim.new(1, 0)
 
 		local SearchBox = Instance.new("TextBox")
-		SearchBox.Size = UDim2.new(1, -16, 1, 0)
+		SearchBoxRef = SearchBox
+		SearchBox.Size = UDim2.new(1, -34, 1, 0)
 		SearchBox.Position = UDim2.new(0, 10, 0, 0)
 		SearchBox.BackgroundTransparency = 1
 		SearchBox.PlaceholderText = "Search..."
@@ -1938,8 +1449,29 @@ function RealmUI.CreateWindow(config)
 		SearchBox.ZIndex = 6
 		SearchBox.Parent = SearchContainer
 
+		local ClearSearchBtn = Instance.new("TextButton")
+		ClearSearchBtn.Size = UDim2.new(0, 18, 0, 18)
+		ClearSearchBtn.Position = UDim2.new(1, -22, 0.5, -9)
+		ClearSearchBtn.BackgroundColor3 = Theme.SurfaceAlt
+		ClearSearchBtn.Text = "×"
+		ClearSearchBtn.TextColor3 = Theme.Text
+		ClearSearchBtn.TextSize = 12
+		ClearSearchBtn.Font = Enum.Font.GothamBold
+		ClearSearchBtn.Visible = false
+		ClearSearchBtn.ZIndex = 7
+		ClearSearchBtn.Parent = SearchContainer
+		Instance.new("UICorner", ClearSearchBtn).CornerRadius = UDim.new(1, 0)
+
+		ClearSearchBtn.MouseButton1Click:Connect(function()
+			SearchBox.Text = ""
+			ClearSearchBtn.Visible = false
+			if searchFilterCallback then pcall(searchFilterCallback, "") end
+		end)
+
 		SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
-			if searchFilterCallback then pcall(searchFilterCallback, SearchBox.Text:lower()) end
+			local q = SearchBox.Text
+			ClearSearchBtn.Visible = (#q > 0)
+			if searchFilterCallback then pcall(searchFilterCallback, q:lower()) end
 		end)
 		railTop += 32
 	end
@@ -1950,87 +1482,14 @@ function RealmUI.CreateWindow(config)
 	TabContainer.Position = UDim2.new(0, 6, 0, railTop)
 	TabContainer.BackgroundTransparency = 1
 	TabContainer.ScrollBarThickness = 2
-	TabContainer.ScrollBarImageColor3 = Theme.AccentSoft
 	TabContainer.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	TabContainer.CanvasSize = UDim2.new(0, 0, 0, 0)
 	TabContainer.ZIndex = 5
 	TabContainer.Parent = Rail
-
 	local TabList = Instance.new("UIListLayout")
 	TabList.Padding = UDim.new(0, 5)
 	TabList.SortOrder = Enum.SortOrder.LayoutOrder
 	TabList.Parent = TabContainer
-
-	local refreshProfileCard = nil
-	if hasUserCard then
-		local isAnonymous = (userConfig.Anonymous == true)
-		local ProfileCard = Instance.new("TextButton")
-		ProfileCard.Size = UDim2.new(1, -12, 0, 48)
-		ProfileCard.Position = UDim2.new(0, 6, 1, -54)
-		ProfileCard.BackgroundColor3 = Theme.Surface
-		ProfileCard.AutoButtonColor = false
-		ProfileCard.Text = ""
-		ProfileCard.ZIndex = 6
-		ProfileCard.Parent = Rail
-		Instance.new("UICorner", ProfileCard).CornerRadius = UDim.new(0, 10)
-
-		local AvatarImg = Instance.new("ImageLabel")
-		AvatarImg.Size = UDim2.new(0, 30, 0, 30)
-		AvatarImg.Position = UDim2.new(0, 8, 0.5, -15)
-		AvatarImg.BackgroundColor3 = Theme.SurfaceAlt
-		AvatarImg.ImageColor3 = Color3.fromRGB(255, 255, 255)
-		AvatarImg.ZIndex = 7
-		AvatarImg.Parent = ProfileCard
-		Instance.new("UICorner", AvatarImg).CornerRadius = UDim.new(1, 0)
-
-		local NameLbl = Instance.new("TextLabel")
-		NameLbl.Size = UDim2.new(1, -44, 0, 15)
-		NameLbl.Position = UDim2.new(0, 42, 0, 8)
-		NameLbl.BackgroundTransparency = 1
-		NameLbl.TextColor3 = Theme.Text
-		NameLbl.TextSize = 10
-		NameLbl.Font = Enum.Font.GothamBold
-		NameLbl.TextXAlignment = Enum.TextXAlignment.Left
-		NameLbl.TextTruncate = Enum.TextTruncate.AtEnd
-		NameLbl.ZIndex = 7
-		NameLbl.Parent = ProfileCard
-
-		local HandleLbl = Instance.new("TextLabel")
-		HandleLbl.Size = UDim2.new(1, -44, 0, 13)
-		HandleLbl.Position = UDim2.new(0, 42, 0, 24)
-		HandleLbl.BackgroundTransparency = 1
-		HandleLbl.TextColor3 = Theme.Muted
-		HandleLbl.TextSize = 8.5
-		HandleLbl.Font = Enum.Font.GothamMedium
-		HandleLbl.TextXAlignment = Enum.TextXAlignment.Left
-		HandleLbl.ZIndex = 7
-		HandleLbl.Parent = ProfileCard
-
-		refreshProfileCard = function()
-			local hide = isAnonymous or streamerModeEnabled
-			if hide then
-				AvatarImg.Image = MUGSHOT_ASSET
-				NameLbl.Text = "Player"
-				HandleLbl.Text = streamerModeEnabled and "Streamer Mode" or "Player"
-			else
-				NameLbl.Text = LocalPlayer.Name
-				HandleLbl.Text = "@" .. LocalPlayer.Name
-				task.spawn(function()
-					pcall(function()
-						if not (isAnonymous or streamerModeEnabled) then
-							AvatarImg.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", LocalPlayer.UserId)
-						end
-					end)
-				end)
-			end
-		end
-		refreshProfileCard()
-
-		ProfileCard.MouseButton1Click:Connect(function()
-			playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
-			if userConfig.Callback then pcall(userConfig.Callback) end
-		end)
-	end
 
 	local PagesHolder = Instance.new("Frame")
 	PagesHolder.Size = UDim2.new(1, -174, 1, -64)
@@ -2044,14 +1503,13 @@ function RealmUI.CreateWindow(config)
 
 	local TabsView = Instance.new("Frame")
 	TabsView.Size = UDim2.new(1, 0, 1, 0)
-	TabsView.Position = UDim2.new(0, 0, 0, 0)
 	TabsView.BackgroundTransparency = 1
 	TabsView.ZIndex = 5
 	TabsView.Parent = PagesHolder
 
+	-- Settings View (no back arrow, no "(Auto-Saved)", includes Reload Script)
 	local SettingsView = Instance.new("ScrollingFrame")
 	SettingsView.Size = UDim2.new(1, 0, 1, 0)
-	SettingsView.Position = UDim2.new(1, 0, 0, 0)
 	SettingsView.BackgroundTransparency = 1
 	SettingsView.ScrollBarThickness = 2
 	SettingsView.AutomaticCanvasSize = Enum.AutomaticSize.Y
@@ -2068,20 +1526,9 @@ function RealmUI.CreateWindow(config)
 	SettingsHeader.Parent = SettingsView
 	Instance.new("UICorner", SettingsHeader).CornerRadius = UDim.new(0, 9)
 
-	local BackBtn = Instance.new("ImageButton")
-	BackBtn.Size = UDim2.new(0, 22, 0, 22)
-	BackBtn.Position = UDim2.new(0, 6, 0.5, -11)
-	BackBtn.BackgroundColor3 = Theme.SurfaceAlt
-	BackBtn.Image = LucideIcons.arrowleft
-	BackBtn.ImageColor3 = Theme.IconTint
-	BackBtn.ScaleType = Enum.ScaleType.Fit
-	BackBtn.ZIndex = 7
-	BackBtn.Parent = SettingsHeader
-	Instance.new("UICorner", BackBtn).CornerRadius = UDim.new(0, 6)
-
 	local SettingsIcon = Instance.new("ImageLabel")
 	SettingsIcon.Size = UDim2.new(0, 15, 0, 15)
-	SettingsIcon.Position = UDim2.new(0, 35, 0.5, -7.5)
+	SettingsIcon.Position = UDim2.new(0, 12, 0.5, -7.5)
 	SettingsIcon.BackgroundTransparency = 1
 	SettingsIcon.Image = LucideIcons.settings
 	SettingsIcon.ImageColor3 = Theme.IconTint
@@ -2089,262 +1536,603 @@ function RealmUI.CreateWindow(config)
 	SettingsIcon.Parent = SettingsHeader
 
 	local SettingsTitle = Instance.new("TextLabel")
-	SettingsTitle.Size = UDim2.new(1, -60, 1, 0)
-	SettingsTitle.Position = UDim2.new(0, 56, 0, 0)
+	SettingsTitle.Size = UDim2.new(1, -40, 1, 0)
+	SettingsTitle.Position = UDim2.new(0, 34, 0, 0)
 	SettingsTitle.BackgroundTransparency = 1
-	SettingsTitle.Text = "Settings (Auto-Saved)"
+	SettingsTitle.Text = "Settings"
 	SettingsTitle.TextColor3 = Theme.Text
 	SettingsTitle.TextSize = 11.5
 	SettingsTitle.Font = Enum.Font.GothamBold
 	SettingsTitle.TextXAlignment = Enum.TextXAlignment.Left
 	SettingsTitle.ZIndex = 7
 	SettingsTitle.Parent = SettingsHeader
+	attachTextShimmer(SettingsTitle, Theme)
 
-	local SettingsCard = Instance.new("Frame")
-	SettingsCard.Size = UDim2.new(1, -16, 0, 222)
-	SettingsCard.Position = UDim2.new(0, 8, 0, 46)
-	SettingsCard.BackgroundColor3 = Theme.Surface
-	SettingsCard.ZIndex = 6
-	SettingsCard.Parent = SettingsView
-	Instance.new("UICorner", SettingsCard).CornerRadius = UDim.new(0, 10)
-
-	local function makeSettingsToggle(yPos, labelText, descText, initialState, onToggle)
-		local state = (initialState == true)
-		local row = Instance.new("Frame")
-		row.Size = UDim2.new(1, -20, 0, 34)
-		row.Position = UDim2.new(0, 10, 0, yPos)
-		row.BackgroundTransparency = 1
-		row.ZIndex = 7
-		row.Parent = SettingsCard
-
-		local lbl = Instance.new("TextLabel")
-		lbl.Size = UDim2.new(1, -52, 0, 15)
-		lbl.BackgroundTransparency = 1
-		lbl.Text = labelText
-		lbl.TextColor3 = Theme.Text
-		lbl.TextSize = 10.5
-		lbl.Font = Enum.Font.GothamMedium
-		lbl.TextXAlignment = Enum.TextXAlignment.Left
-		lbl.ZIndex = 8
-		lbl.Parent = row
-
-		local desc = Instance.new("TextLabel")
-		desc.Size = UDim2.new(1, -52, 0, 13)
-		desc.Position = UDim2.new(0, 0, 0, 17)
-		desc.BackgroundTransparency = 1
-		desc.Text = descText
-		desc.TextColor3 = Theme.Muted
-		desc.TextSize = 8.5
-		desc.Font = Enum.Font.Gotham
-		desc.TextXAlignment = Enum.TextXAlignment.Left
-		desc.ZIndex = 8
-		desc.Parent = row
-
-		local btn = Instance.new("TextButton")
-		btn.Size = UDim2.new(0, 34, 0, 18)
-		btn.Position = UDim2.new(1, -36, 0.5, -9)
-		btn.BackgroundColor3 = state and Theme.ToggleOn or Theme.ToggleOff
-		btn.Text = ""
-		btn.ZIndex = 8
-		btn.Parent = row
-		Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
-
-		local knob = Instance.new("Frame")
-		knob.Size = UDim2.new(0, 12, 0, 12)
-		knob.Position = state and UDim2.new(1, -15, 0.5, -6) or UDim2.new(0, 3, 0.5, -6)
-		knob.BackgroundColor3 = state and Theme.ToggleThumbOn or Theme.Text
-		knob.ZIndex = 9
-		knob.Parent = btn
-		Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
-
-		local function applyState(newState)
-			state = newState
-			TweenService:Create(knob, TWEEN_INFO, {
-				Position = state and UDim2.new(1, -15, 0.5, -6) or UDim2.new(0, 3, 0.5, -6),
-				BackgroundColor3 = state and Theme.ToggleThumbOn or Theme.Text,
-			}):Play()
-			TweenService:Create(btn, TWEEN_INFO, { BackgroundColor3 = state and Theme.ToggleOn or Theme.ToggleOff }):Play()
-		end
-
-		btn.MouseButton1Click:Connect(function()
-			playSound("rbxassetid://75698187458888", soundEnabled, 2.0)
-			applyState(not state)
-			if onToggle then onToggle(state) end
-		end)
-		return applyState
-	end
-
-	local function makeSettingsSlider(yPos, labelText, minV, maxV, initialV, onChange)
-		local val = math.clamp(initialV, minV, maxV)
-		local span = math.max(1, maxV - minV)
-		local row = Instance.new("Frame")
-		row.Size = UDim2.new(1, -20, 0, 34)
-		row.Position = UDim2.new(0, 10, 0, yPos)
-		row.BackgroundTransparency = 1
-		row.ZIndex = 7
-		row.Parent = SettingsCard
-
-		local lbl = Instance.new("TextLabel")
-		lbl.Size = UDim2.new(1, -54, 0, 14)
-		lbl.BackgroundTransparency = 1
-		lbl.Text = labelText
-		lbl.TextColor3 = Theme.Text
-		lbl.TextSize = 10
-		lbl.Font = Enum.Font.GothamMedium
-		lbl.TextXAlignment = Enum.TextXAlignment.Left
-		lbl.ZIndex = 8
-		lbl.Parent = row
-
-		local valLbl = Instance.new("TextLabel")
-		valLbl.Size = UDim2.new(0, 46, 0, 14)
-		valLbl.Position = UDim2.new(1, -46, 0, 0)
-		valLbl.BackgroundTransparency = 1
-		valLbl.Text = tostring(val)
-		valLbl.TextColor3 = Theme.Accent
-		valLbl.TextSize = 10
-		valLbl.Font = Enum.Font.GothamBold
-		valLbl.TextXAlignment = Enum.TextXAlignment.Right
-		valLbl.ZIndex = 8
-		valLbl.Parent = row
-
-		local bar = Instance.new("Frame")
-		bar.Size = UDim2.new(1, 0, 0, 6)
-		bar.Position = UDim2.new(0, 0, 0, 22)
-		bar.BackgroundColor3 = Theme.ToggleOff
-		bar.ZIndex = 8
-		bar.Parent = row
-		Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
-
-		local fill = Instance.new("Frame")
-		fill.Size = UDim2.new((val - minV) / span, 0, 1, 0)
-		fill.BackgroundColor3 = Theme.Accent
-		fill.ZIndex = 9
-		fill.Parent = bar
-		Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
-
-		local dragging = false
-		local function setValue(input)
-			local pct = math.clamp((input.Position.X - bar.AbsolutePosition.X) / math.max(1, bar.AbsoluteSize.X), 0, 1)
-			val = math.floor(minV + (maxV - minV) * pct + 0.5)
-			fill.Size = UDim2.new((val - minV) / span, 0, 1, 0)
-			valLbl.Text = tostring(val)
-			if onChange then onChange(val) end
-		end
-
-		bar.InputBegan:Connect(function(input)
-			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-				dragging = true
-				setValue(input)
-			end
-		end)
-		UserInputService.InputEnded:Connect(function(input)
-			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-				dragging = false
-			end
-		end)
-		UserInputService.InputChanged:Connect(function(input)
-			if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-				setValue(input)
-			end
-		end)
-	end
-
-	local setBlurToggleUI = makeSettingsToggle(8, "Enable Focused Blur", "Strong blur on open; off on minimize", focusedBlurEnabled, function(val)
-		focusedBlurEnabled = val
-		persistSettings()
-		if Main.Visible then setFocusedBlur(val, false) end
-	end)
-
-	local setSoundToggleUI = makeSettingsToggle(46, "Enable Themes Sounds", "Pause/resume theme audio on minimize", themeSoundsEnabled, function(val)
-		themeSoundsEnabled = val
-		persistSettings()
-		setThemeSoundActive(val and Main.Visible, false)
-	end)
-
-	makeSettingsSlider(86, "Focused Blur Strength", 8, 56, blurStrength, function(val)
-		blurStrength = val
-		persistSettings()
-		if Main.Visible and focusedBlurEnabled then setFocusedBlur(true, true) end
-	end)
-
-	makeSettingsSlider(122, "Theme Audio %", 5, 100, math.floor(lastSoundVolume * 100 + 0.5), function(val)
-		lastSoundVolume = val / 100
-		persistSettings()
-		if themeSound and themeSoundsEnabled and themeSound.IsPlaying then
-			themeSound.Volume = lastSoundVolume
-		end
-	end)
-
-	local setStreamerToggleUI = makeSettingsToggle(158, "Streamer Mode", "Instant join mask, /clear cmd, ID 1", streamerModeEnabled, function(val)
-		setStreamerMode(val)
-		persistSettings()
-	end)
-
-	local ResetCfgBtn = Instance.new("TextButton")
-	ResetCfgBtn.Size = UDim2.new(1, -20, 0, 22)
-	ResetCfgBtn.Position = UDim2.new(0, 10, 0, 196)
-	ResetCfgBtn.BackgroundColor3 = Theme.SurfaceAlt
-	ResetCfgBtn.Text = "Reset Saved Settings"
-	ResetCfgBtn.TextColor3 = Theme.Text
-	ResetCfgBtn.TextSize = 9.5
-	ResetCfgBtn.Font = Enum.Font.GothamBold
-	ResetCfgBtn.ZIndex = 8
-	ResetCfgBtn.Parent = SettingsCard
-	Instance.new("UICorner", ResetCfgBtn).CornerRadius = UDim.new(0, 7)
-
-	ResetCfgBtn.MouseButton1Click:Connect(function()
+	local ReloadScriptBtn = Instance.new("TextButton")
+	ReloadScriptBtn.Size = UDim2.new(1, -16, 0, 30)
+	ReloadScriptBtn.Position = UDim2.new(0, 8, 0, 48)
+	ReloadScriptBtn.BackgroundColor3 = Theme.SurfaceAlt
+	ReloadScriptBtn.Text = "Reload Script"
+	ReloadScriptBtn.TextColor3 = Theme.Accent
+	ReloadScriptBtn.TextSize = 11
+	ReloadScriptBtn.Font = Enum.Font.GothamBold
+	ReloadScriptBtn.ZIndex = 7
+	ReloadScriptBtn.Parent = SettingsView
+	Instance.new("UICorner", ReloadScriptBtn).CornerRadius = UDim.new(0, 9)
+	ReloadScriptBtn.MouseButton1Click:Connect(function()
 		playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
-		focusedBlurEnabled = true
-		blurStrength = 26
-		themeSoundsEnabled = true
-		lastSoundVolume = Theme.SoundVolume or 0.45
-		streamerModeEnabled = false
-		persistSettings()
-		setBlurToggleUI(true)
-		setSoundToggleUI(true)
-		setStreamerToggleUI(false)
-		setStreamerMode(false)
-		setFocusedBlur(true, false)
-		setThemeSoundActive(true, false)
+		if RealmRuntimeBus.ReloadCallback then task.spawn(RealmRuntimeBus.ReloadCallback) end
 	end)
 
-	local settingsOpen = false
-	local function toggleSettingsView(open)
-		settingsOpen = open
-		if open then
-			SettingsView.Visible = true
-			SettingsView.Position = UDim2.new(1, 0, 0, 0)
-			TweenService:Create(TabsView, TWEEN_INFO, { Position = UDim2.new(-1, 0, 0, 0) }):Play()
-			local tw = TweenService:Create(SettingsView, TWEEN_INFO, { Position = UDim2.new(0, 0, 0, 0) })
-			tw:Play()
-			tw.Completed:Connect(function()
-				if settingsOpen then TabsView.Visible = false end
+	-- Admin Panel View (built-in module config, owner-only, theme-synced)
+	local AdminView = Instance.new("Frame")
+	AdminView.Size = UDim2.new(1, 0, 1, 0)
+	AdminView.BackgroundTransparency = 1
+	AdminView.Visible = false
+	AdminView.ZIndex = 5
+	AdminView.Parent = PagesHolder
+
+	local AdminTopBar = Instance.new("Frame")
+	AdminTopBar.Size = UDim2.new(1, -16, 0, 32)
+	AdminTopBar.Position = UDim2.new(0, 8, 0, 6)
+	AdminTopBar.BackgroundColor3 = Theme.Surface
+	AdminTopBar.ZIndex = 6
+	AdminTopBar.Parent = AdminView
+	Instance.new("UICorner", AdminTopBar).CornerRadius = UDim.new(0, 9)
+
+	local AdminTitle = Instance.new("TextLabel")
+	AdminTitle.Size = UDim2.new(0.55, 0, 1, 0)
+	AdminTitle.Position = UDim2.new(0, 10, 0, 0)
+	AdminTitle.BackgroundTransparency = 1
+	AdminTitle.Text = "Admin Panel"
+	AdminTitle.TextColor3 = Theme.Text
+	AdminTitle.TextSize = 11.5
+	AdminTitle.Font = Enum.Font.GothamBold
+	AdminTitle.TextXAlignment = Enum.TextXAlignment.Left
+	AdminTitle.ZIndex = 7
+	AdminTitle.Parent = AdminTopBar
+	attachTextShimmer(AdminTitle, Theme)
+
+	local MsgBtn = Instance.new("ImageButton")
+	MsgBtn.Size = UDim2.new(0, 24, 0, 24)
+	MsgBtn.Position = UDim2.new(1, -30, 0.5, -12)
+	MsgBtn.BackgroundColor3 = Theme.SurfaceAlt
+	MsgBtn.Image = LucideIcons.mail
+	MsgBtn.ImageColor3 = Theme.Text
+	MsgBtn.ScaleType = Enum.ScaleType.Fit
+	MsgBtn.ZIndex = 8
+	MsgBtn.Parent = AdminTopBar
+	Instance.new("UICorner", MsgBtn).CornerRadius = UDim.new(0, 7)
+
+	local MsgBadge = Instance.new("TextLabel")
+	MsgBadge.Size = UDim2.new(0, 14, 0, 14)
+	MsgBadge.Position = UDim2.new(1, -8, 0, -4)
+	MsgBadge.BackgroundColor3 = Color3.fromRGB(239, 68, 68)
+	MsgBadge.Text = "0"
+	MsgBadge.TextColor3 = Color3.fromRGB(255, 255, 255)
+	MsgBadge.TextSize = 8.5
+	MsgBadge.Font = Enum.Font.GothamBold
+	MsgBadge.Visible = false
+	MsgBadge.ZIndex = 12
+	MsgBadge.Parent = MsgBtn
+	Instance.new("UICorner", MsgBadge).CornerRadius = UDim.new(1, 0)
+
+	local SelectBar = Instance.new("Frame")
+	SelectBar.Size = UDim2.new(1, -16, 0, 26)
+	SelectBar.Position = UDim2.new(0, 8, 0, 42)
+	SelectBar.BackgroundColor3 = Theme.SurfaceAlt
+	SelectBar.Visible = false
+	SelectBar.ZIndex = 7
+	SelectBar.Parent = AdminView
+	Instance.new("UICorner", SelectBar).CornerRadius = UDim.new(0, 8)
+
+	local SelectAllBox = Instance.new("TextButton")
+	SelectAllBox.Size = UDim2.new(0, 18, 0, 18)
+	SelectAllBox.Position = UDim2.new(0, 6, 0.5, -9)
+	SelectAllBox.BackgroundColor3 = Theme.Surface
+	SelectAllBox.Text = ""
+	SelectAllBox.ZIndex = 8
+	SelectAllBox.Parent = SelectBar
+	Instance.new("UICorner", SelectAllBox).CornerRadius = UDim.new(0, 4)
+
+	local SelectCountLbl = Instance.new("TextLabel")
+	SelectCountLbl.Size = UDim2.new(0.6, 0, 1, 0)
+	SelectCountLbl.Position = UDim2.new(0, 30, 0, 0)
+	SelectCountLbl.BackgroundTransparency = 1
+	SelectCountLbl.Text = "0/0 Players"
+	SelectCountLbl.TextColor3 = Theme.Text
+	SelectCountLbl.TextSize = 10
+	SelectCountLbl.Font = Enum.Font.GothamBold
+	SelectCountLbl.TextXAlignment = Enum.TextXAlignment.Left
+	SelectCountLbl.ZIndex = 8
+	SelectCountLbl.Parent = SelectBar
+
+	local BulkActionBtn = Instance.new("TextButton")
+	BulkActionBtn.Size = UDim2.new(0, 24, 0, 20)
+	BulkActionBtn.Position = UDim2.new(1, -30, 0.5, -10)
+	BulkActionBtn.BackgroundColor3 = Color3.fromRGB(239, 68, 68)
+	BulkActionBtn.Text = "!"
+	BulkActionBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	BulkActionBtn.TextSize = 12
+	BulkActionBtn.Font = Enum.Font.GothamBold
+	BulkActionBtn.Visible = false
+	BulkActionBtn.ZIndex = 9
+	BulkActionBtn.Parent = SelectBar
+	Instance.new("UICorner", BulkActionBtn).CornerRadius = UDim.new(0, 6)
+
+	local AdminListScroll = Instance.new("ScrollingFrame")
+	AdminListScroll.Size = UDim2.new(1, -16, 1, -46)
+	AdminListScroll.Position = UDim2.new(0, 8, 0, 42)
+	AdminListScroll.BackgroundTransparency = 1
+	AdminListScroll.ScrollBarThickness = 3
+	AdminListScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	AdminListScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+	AdminListScroll.ZIndex = 6
+	AdminListScroll.Parent = AdminView
+
+	local AdminGrid = Instance.new("UIGridLayout")
+	AdminGrid.CellSize = UDim2.new(0, 174, 0, 152)
+	AdminGrid.CellPadding = UDim2.new(0, 8, 0, 8)
+	AdminGrid.Parent = AdminListScroll
+
+	local AppealsScroll = Instance.new("ScrollingFrame")
+	AppealsScroll.Size = UDim2.new(1, -16, 1, -46)
+	AppealsScroll.Position = UDim2.new(0, 8, 0, 42)
+	AppealsScroll.BackgroundTransparency = 1
+	AppealsScroll.ScrollBarThickness = 3
+	AppealsScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	AppealsScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+	AppealsScroll.Visible = false
+	AppealsScroll.ZIndex = 6
+	AppealsScroll.Parent = AdminView
+	local AppealsLayout = Instance.new("UIListLayout")
+	AppealsLayout.Padding = UDim.new(0, 8)
+	AppealsLayout.Parent = AppealsScroll
+
+	local selectedIds = {}
+	local selectionMode = false
+	local viewingAppeals = false
+
+	local function refreshMsgBadge()
+		local count = #RealmRuntimeBus.Appeals
+		MsgBadge.Text = tostring(count)
+		MsgBadge.Visible = (count > 0)
+	end
+
+	local function rebuildAdminCards()
+		for _, c in ipairs(AdminListScroll:GetChildren()) do
+			if c:IsA("Frame") then c:Destroy() end
+		end
+		local sessions = {}
+		for _, s in pairs(RealmRuntimeBus.Sessions) do table.insert(sessions, s) end
+		local total = #sessions
+		local selCount = 0
+		for _, s in ipairs(sessions) do
+			if selectedIds[s.UserId] then selCount += 1 end
+		end
+		SelectBar.Visible = selectionMode and not viewingAppeals
+		AdminListScroll.Position = UDim2.new(0, 8, 0, SelectBar.Visible and 72 or 42)
+		AdminListScroll.Size = UDim2.new(1, -16, 1, SelectBar.Visible and -76 or -46)
+		SelectCountLbl.Text = string.format("%d/%d Players", selCount, total)
+		SelectAllBox.Text = (total > 0 and selCount == total) and "✓" or ""
+		BulkActionBtn.Visible = (selCount >= 2)
+
+		for _, s in ipairs(sessions) do
+			local isSel = selectedIds[s.UserId] == true
+			local card = Instance.new("Frame")
+			card.BackgroundColor3 = Theme.Surface
+			card.ZIndex = 7
+			card.Parent = AdminListScroll
+			Instance.new("UICorner", card).CornerRadius = UDim.new(0, 12)
+			local stroke = Instance.new("UIStroke")
+			stroke.Thickness = isSel and 2.2 or 1
+			stroke.Color = isSel and Theme.Accent or Theme.Border
+			stroke.Transparency = isSel and 0 or 0.8
+			stroke.Parent = card
+
+			local mug = Instance.new("ImageLabel")
+			mug.Size = UDim2.new(0, 34, 0, 34)
+			mug.Position = UDim2.new(0, 8, 0, 8)
+			mug.BackgroundColor3 = Theme.SurfaceAlt
+			mug.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", s.UserId)
+			mug.ZIndex = 8
+			mug.Parent = card
+			Instance.new("UICorner", mug).CornerRadius = UDim.new(0, 8)
+
+			local nick = Instance.new("TextLabel")
+			nick.Size = UDim2.new(1, -98, 0, 15)
+			nick.Position = UDim2.new(0, 47, 0, 8)
+			nick.BackgroundTransparency = 1
+			nick.Text = s.DisplayName
+			nick.TextColor3 = Theme.Text
+			nick.TextSize = 10
+			nick.Font = Enum.Font.GothamBold
+			nick.TextXAlignment = Enum.TextXAlignment.Left
+			nick.TextTruncate = Enum.TextTruncate.AtEnd
+			nick.ZIndex = 8
+			nick.Parent = card
+
+			local handle = Instance.new("TextLabel")
+			handle.Size = UDim2.new(1, -54, 0, 13)
+			handle.Position = UDim2.new(0, 47, 0, 23)
+			handle.BackgroundTransparency = 1
+			handle.Text = "@" .. s.Name
+			handle.TextColor3 = Theme.Muted
+			handle.TextSize = 8.5
+			handle.Font = Enum.Font.Gotham
+			handle.TextXAlignment = Enum.TextXAlignment.Left
+			handle.ZIndex = 8
+			handle.Parent = card
+
+			local execPill = Instance.new("TextLabel")
+			execPill.Size = UDim2.new(0, 46, 0, 16)
+			execPill.Position = UDim2.new(1, -52, 0, 8)
+			execPill.BackgroundColor3 = Theme.SurfaceAlt
+			execPill.Text = s.Executor
+			execPill.TextColor3 = Theme.Accent
+			execPill.TextSize = 8
+			execPill.Font = Enum.Font.GothamBold
+			execPill.ZIndex = 8
+			execPill.Parent = card
+			Instance.new("UICorner", execPill).CornerRadius = UDim.new(0, 6)
+
+			local elapsed = s.Active and (s.AccumulatedSeconds + (os.clock() - s.StartClock)) or 0
+			local infoLbl = Instance.new("TextLabel")
+			infoLbl.Size = UDim2.new(1, -16, 0, 52)
+			infoLbl.Position = UDim2.new(0, 8, 0, 48)
+			infoLbl.BackgroundTransparency = 1
+			infoLbl.Text = string.format("Script Executes: %d\nTime: %s\nActive Status: %s", s.ScriptExecutes or 0, formatElapsed(elapsed), s.Active and "Online" or "Offline")
+			infoLbl.TextColor3 = Theme.Text
+			infoLbl.TextSize = 9
+			infoLbl.Font = Enum.Font.GothamMedium
+			infoLbl.TextXAlignment = Enum.TextXAlignment.Left
+			infoLbl.TextYAlignment = Enum.TextYAlignment.Top
+			infoLbl.ZIndex = 8
+			infoLbl.Parent = card
+
+			local kickBtn = Instance.new("TextButton")
+			kickBtn.Size = UDim2.new(0.5, -10, 0, 26)
+			kickBtn.Position = UDim2.new(0, 8, 1, -34)
+			kickBtn.BackgroundColor3 = Theme.SurfaceAlt
+			kickBtn.Text = "Kick"
+			kickBtn.TextColor3 = Theme.Text
+			kickBtn.TextSize = 9.5
+			kickBtn.Font = Enum.Font.GothamBold
+			kickBtn.ZIndex = 9
+			kickBtn.Parent = card
+			Instance.new("UICorner", kickBtn).CornerRadius = UDim.new(0, 7)
+
+			local banBtn = Instance.new("TextButton")
+			banBtn.Size = UDim2.new(0.5, -10, 0, 26)
+			banBtn.Position = UDim2.new(0.5, 2, 1, -34)
+			banBtn.BackgroundColor3 = Color3.fromRGB(220, 38, 38)
+			banBtn.Text = "Ban"
+			banBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			banBtn.TextSize = 9.5
+			banBtn.Font = Enum.Font.GothamBold
+			banBtn.ZIndex = 9
+			banBtn.Parent = card
+			Instance.new("UICorner", banBtn).CornerRadius = UDim.new(0, 7)
+
+			local tapHit = Instance.new("TextButton")
+			tapHit.Size = UDim2.new(1, 0, 1, -40)
+			tapHit.BackgroundTransparency = 1
+			tapHit.Text = ""
+			tapHit.ZIndex = 8
+			tapHit.Parent = card
+
+			local holdStart = 0
+			tapHit.InputBegan:Connect(function(inp)
+				if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+					holdStart = os.clock()
+					task.delay(0.55, function()
+						if holdStart > 0 and (os.clock() - holdStart) >= 0.5 then
+							selectionMode = true
+							selectedIds[s.UserId] = not selectedIds[s.UserId]
+							holdStart = 0
+							rebuildAdminCards()
+						end
+					end)
+				end
 			end)
-		else
-			TabsView.Visible = true
-			TweenService:Create(SettingsView, TWEEN_INFO, { Position = UDim2.new(1, 0, 0, 0) }):Play()
-			local tw = TweenService:Create(SettingsView, TWEEN_INFO, { Position = UDim2.new(0, 0, 0, 0) })
-			tw:Play()
-			tw.Completed:Connect(function()
-				if not settingsOpen then SettingsView.Visible = false end
+			tapHit.InputEnded:Connect(function(inp)
+				if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+					if holdStart > 0 then
+						holdStart = 0
+						if selectionMode then
+							selectedIds[s.UserId] = not selectedIds[s.UserId]
+							rebuildAdminCards()
+						else
+							createWarnModal(ScreenGui, Theme, soundEnabled, {
+								Title = s.DisplayName .. " (@" .. s.Name .. ")",
+								Subtitle = "USER ID " .. tostring(s.UserId) .. " · " .. s.Executor,
+								Description = string.format("Script Executes: %d | Time: %s | Active Status: %s", s.ScriptExecutes or 0, formatElapsed(elapsed), s.Active and "Online" or "Offline"),
+								Icon = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", s.UserId),
+								IconColor = Color3.fromRGB(255, 255, 255),
+								Buttons = { { Text = "Close", Color = Theme.Accent, TextColor = Theme.ToggleThumbOn } },
+							})
+						end
+					end
+				end
 			end)
+
+			kickBtn.MouseButton1Click:Connect(function()
+				local kickCfg = DEFAULT_ADMIN_CONFIG.KickWarnUI
+				createWarnModal(ScreenGui, Theme, soundEnabled, {
+					Title = kickCfg.Title,
+					Subtitle = kickCfg.Subtitle,
+					Description = kickCfg.Description,
+					Icon = WARN_ICON,
+					IconColor = Theme.Accent,
+					Buttons = {
+						{ Text = "Cancel", Color = Theme.SurfaceAlt, TextColor = Theme.Text },
+						{
+							Text = "Confirm Kick",
+							Color = Color3.fromRGB(239, 68, 68),
+							TextColor = Color3.fromRGB(255, 255, 255),
+							Callback = function()
+								if s.KickHandler then pcall(s.KickHandler, kickCfg) end
+							end,
+						},
+					},
+				})
+			end)
+
+			banBtn.MouseButton1Click:Connect(function()
+				local banCfg = DEFAULT_ADMIN_CONFIG.BanWarnUI
+				createWarnModal(ScreenGui, Theme, soundEnabled, {
+					Title = banCfg.Title,
+					Subtitle = banCfg.Subtitle,
+					Description = banCfg.Description,
+					Icon = WARN_ICON,
+					IconColor = Color3.fromRGB(239, 68, 68),
+					Buttons = {
+						{ Text = "Cancel", Color = Theme.SurfaceAlt, TextColor = Theme.Text },
+						{
+							Text = "Confirm Ban",
+							Color = Color3.fromRGB(239, 68, 68),
+							TextColor = Color3.fromRGB(255, 255, 255),
+							Callback = function()
+								if s.BanHandler then pcall(s.BanHandler, banCfg) end
+							end,
+						},
+					},
+				})
+			end)
+		end
+	end
+
+	SelectAllBox.MouseButton1Click:Connect(function()
+		local allSelected = true
+		for uid in pairs(RealmRuntimeBus.Sessions) do
+			if not selectedIds[uid] then allSelected = false break end
+		end
+		table.clear(selectedIds)
+		if not allSelected then
+			for uid in pairs(RealmRuntimeBus.Sessions) do selectedIds[uid] = true end
+		end
+		rebuildAdminCards()
+	end)
+
+	BulkActionBtn.MouseButton1Click:Connect(function()
+		local bulkCfg = DEFAULT_ADMIN_CONFIG.BulkWarnUI
+		createWarnModal(ScreenGui, Theme, soundEnabled, {
+			Title = bulkCfg.Title,
+			Subtitle = bulkCfg.Subtitle,
+			Description = bulkCfg.Description,
+			Icon = WARN_ICON,
+			IconColor = Theme.Accent,
+			Buttons = {
+				{
+					Text = "Kick",
+					Color = Theme.SurfaceAlt,
+					TextColor = Theme.Text,
+					Callback = function()
+						for uid in pairs(selectedIds) do
+							local s = RealmRuntimeBus.Sessions[uid]
+							if s and s.KickHandler then pcall(s.KickHandler, DEFAULT_ADMIN_CONFIG.KickWarnUI) end
+						end
+						table.clear(selectedIds)
+						selectionMode = false
+						rebuildAdminCards()
+					end,
+				},
+				{
+					Text = "Ban",
+					Color = Color3.fromRGB(239, 68, 68),
+					TextColor = Color3.fromRGB(255, 255, 255),
+					Callback = function()
+						for uid in pairs(selectedIds) do
+							local s = RealmRuntimeBus.Sessions[uid]
+							if s and s.BanHandler then pcall(s.BanHandler, DEFAULT_ADMIN_CONFIG.BanWarnUI) end
+						end
+						table.clear(selectedIds)
+						selectionMode = false
+						rebuildAdminCards()
+					end,
+				},
+			},
+		})
+	end)
+
+	local function rebuildAppeals()
+		for _, c in ipairs(AppealsScroll:GetChildren()) do
+			if c:IsA("Frame") then c:Destroy() end
+		end
+		for idx, ap in ipairs(RealmRuntimeBus.Appeals) do
+			local rect = Instance.new("Frame")
+			rect.Size = UDim2.new(1, 0, 0, 74)
+			rect.BackgroundColor3 = Theme.Surface
+			rect.ZIndex = 7
+			rect.Parent = AppealsScroll
+			Instance.new("UICorner", rect).CornerRadius = UDim.new(0, 12)
+
+			local mug = Instance.new("ImageLabel")
+			mug.Size = UDim2.new(0, 40, 0, 40)
+			mug.Position = UDim2.new(0, 10, 0, 10)
+			mug.BackgroundColor3 = Theme.SurfaceAlt
+			mug.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", ap.UserId)
+			mug.ZIndex = 8
+			mug.Parent = rect
+			Instance.new("UICorner", mug).CornerRadius = UDim.new(0, 8)
+
+			local nick = Instance.new("TextLabel")
+			nick.Size = UDim2.new(0.45, 0, 0, 16)
+			nick.Position = UDim2.new(0, 58, 0, 10)
+			nick.BackgroundTransparency = 1
+			nick.Text = ap.DisplayName
+			nick.TextColor3 = Theme.Text
+			nick.TextSize = 10.5
+			nick.Font = Enum.Font.GothamBold
+			nick.TextXAlignment = Enum.TextXAlignment.Left
+			nick.ZIndex = 8
+			nick.Parent = rect
+
+			local sub = Instance.new("TextLabel")
+			sub.Size = UDim2.new(0.45, 0, 0, 14)
+			sub.Position = UDim2.new(0, 58, 0, 26)
+			sub.BackgroundTransparency = 1
+			sub.Text = "@" .. ap.Name
+			sub.TextColor3 = Theme.Muted
+			sub.TextSize = 9
+			sub.Font = Enum.Font.Gotham
+			sub.TextXAlignment = Enum.TextXAlignment.Left
+			sub.ZIndex = 8
+			sub.Parent = rect
+
+			local preview = Instance.new("TextLabel")
+			preview.Size = UDim2.new(0.35, -12, 0, 44)
+			preview.Position = UDim2.new(0.55, 0, 0, 10)
+			preview.BackgroundTransparency = 1
+			preview.Text = ap.Message
+			preview.TextColor3 = Theme.Text
+			preview.TextSize = 9
+			preview.Font = Enum.Font.Gotham
+			preview.TextWrapped = true
+			preview.TextXAlignment = Enum.TextXAlignment.Left
+			preview.ZIndex = 8
+			preview.Parent = rect
+
+			local ignoreBtn = Instance.new("TextButton")
+			ignoreBtn.Size = UDim2.new(0, 58, 0, 22)
+			ignoreBtn.Position = UDim2.new(1, -128, 1, -28)
+			ignoreBtn.BackgroundColor3 = Theme.SurfaceAlt
+			ignoreBtn.Text = "Ignore"
+			ignoreBtn.TextColor3 = Theme.Muted
+			ignoreBtn.TextSize = 9
+			ignoreBtn.Font = Enum.Font.GothamBold
+			ignoreBtn.ZIndex = 10
+			ignoreBtn.Parent = rect
+			Instance.new("UICorner", ignoreBtn).CornerRadius = UDim.new(0, 6)
+
+			local unbanBtn = Instance.new("TextButton")
+			unbanBtn.Size = UDim2.new(0, 58, 0, 22)
+			unbanBtn.Position = UDim2.new(1, -66, 1, -28)
+			unbanBtn.BackgroundColor3 = Color3.fromRGB(34, 197, 94)
+			unbanBtn.Text = "Unban"
+			unbanBtn.TextColor3 = Color3.fromRGB(0, 0, 0)
+			unbanBtn.TextSize = 9
+			unbanBtn.Font = Enum.Font.GothamBold
+			unbanBtn.ZIndex = 10
+			unbanBtn.Parent = rect
+			Instance.new("UICorner", unbanBtn).CornerRadius = UDim.new(0, 6)
+
+			ignoreBtn.MouseButton1Click:Connect(function()
+				table.remove(RealmRuntimeBus.Appeals, idx)
+				refreshMsgBadge()
+				rebuildAppeals()
+			end)
+			unbanBtn.MouseButton1Click:Connect(function()
+				RealmRuntimeBus.Banned[ap.UserId] = nil
+				local s = RealmRuntimeBus.Sessions[ap.UserId]
+				if s and s.UnbanHandler then pcall(s.UnbanHandler) end
+				table.remove(RealmRuntimeBus.Appeals, idx)
+				refreshMsgBadge()
+				rebuildAppeals()
+			end)
+
+			local openFull = Instance.new("TextButton")
+			openFull.Size = UDim2.new(1, -140, 1, 0)
+			openFull.BackgroundTransparency = 1
+			openFull.Text = ""
+			openFull.ZIndex = 9
+			openFull.Parent = rect
+			openFull.MouseButton1Click:Connect(function()
+				createWarnModal(ScreenGui, Theme, soundEnabled, {
+					Title = ap.DisplayName .. " (@" .. ap.Name .. ")",
+					Subtitle = "USER ID " .. tostring(ap.UserId) .. " · " .. tostring(ap.Executor),
+					Description = "Appeal Message:",
+					ScrollBody = ap.Message,
+					Icon = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", ap.UserId),
+					IconColor = Color3.fromRGB(255, 255, 255),
+					Buttons = { { Text = "Close", Color = Theme.Accent, TextColor = Theme.ToggleThumbOn } },
+				})
+			end)
+		end
+	end
+
+	MsgBtn.MouseButton1Click:Connect(function()
+		viewingAppeals = not viewingAppeals
+		AdminListScroll.Visible = not viewingAppeals
+		AppealsScroll.Visible = viewingAppeals
+		SelectBar.Visible = selectionMode and not viewingAppeals
+		if viewingAppeals then rebuildAppeals() else rebuildAdminCards() end
+	end)
+
+	table.insert(RealmRuntimeBus.AppealListeners, function()
+		refreshMsgBadge()
+		if viewingAppeals then rebuildAppeals() end
+	end)
+	table.insert(RealmRuntimeBus.SessionListeners, function()
+		if AdminView.Visible and not viewingAppeals then rebuildAdminCards() end
+	end)
+	refreshMsgBadge()
+
+	local activeView = "tabs"
+	local previousView = "tabs"
+	local savedSearchText = ""
+
+	local function showView(target)
+		if target == activeView then return end
+		if target == "settings" then
+			previousView = (activeView == "settings") and "tabs" or activeView
+			savedSearchText = SearchBoxRef and SearchBoxRef.Text or ""
+		end
+		activeView = target
+		TabsView.Visible = (target == "tabs")
+		SettingsView.Visible = (target == "settings")
+		AdminView.Visible = (target == "admin")
+		if target == "admin" and isAdminUser then
+			viewingAppeals = false
+			AdminListScroll.Visible = true
+			AppealsScroll.Visible = false
+			rebuildAdminCards()
 		end
 	end
 
 	SettingsBtn.MouseButton1Click:Connect(function()
 		playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
-		toggleSettingsView(not settingsOpen)
+		if activeView == "settings" then
+			showView(previousView or "tabs")
+			if SearchBoxRef and savedSearchText ~= "" then
+				SearchBoxRef.Text = savedSearchText
+				if searchFilterCallback then pcall(searchFilterCallback, savedSearchText:lower()) end
+			end
+		else
+			showView("settings")
+		end
 	end)
 
-	BackBtn.MouseButton1Click:Connect(function()
+	AdminBtn.MouseButton1Click:Connect(function()
+		if not isAdminUser then return end
 		playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
-		toggleSettingsView(false)
+		showView(activeView == "admin" and "tabs" or "admin")
 	end)
 
+	-- Compact top Pill UI with ">" icon and "Game Players"
 	local OnlineCardLbl, FpsCardLbl, PingCardLbl, PlrCardLbl = nil, nil, nil, nil
-	local PillAvatarImg, PillNameLbl, PillSubLbl, PillTimerLbl = nil, nil, nil, nil
+	local PillTimerLbl, PillSubLbl = nil, nil
 	local waveBar1, waveBar2, waveBar3 = nil, nil, nil
-	local PingLabel, FpsLabel, PlayersLabel = nil, nil, nil
 	local RadarDot = nil
 	local currentRadarColor = getFpsRadarColor(60)
 	local isPillExpanded = false
@@ -2352,8 +2140,8 @@ function RealmUI.CreateWindow(config)
 	if pillUIWavesEnabled then
 		WavesStatsFrame = Instance.new("TextButton")
 		WavesStatsFrame.Name = "WavesStatsFrame"
-		WavesStatsFrame.Size = UDim2.new(0, 206, 0, 34)
-		WavesStatsFrame.Position = UDim2.new(0.5, -103, 0, 8)
+		WavesStatsFrame.Size = UDim2.new(0, 198, 0, 32)
+		WavesStatsFrame.Position = UDim2.new(0.5, -99, 0, 8)
 		WavesStatsFrame.BackgroundColor3 = Theme.Shell
 		WavesStatsFrame.BackgroundTransparency = 0.05
 		WavesStatsFrame.AutoButtonColor = false
@@ -2364,193 +2152,149 @@ function RealmUI.CreateWindow(config)
 		WavesStatsFrame.Parent = ScreenGui
 		local WavesCorner = Instance.new("UICorner", WavesStatsFrame)
 		WavesCorner.CornerRadius = UDim.new(1, 0)
-		local wavesGrad = Instance.new("UIGradient")
-		wavesGrad.Color = ColorSequence.new(Theme.GradA, Theme.GradB)
-		wavesGrad.Rotation = 135
-		wavesGrad.Parent = WavesStatsFrame
 		attachDualMovingBorders(WavesStatsFrame, Theme, 2.2)
 
 		local CollapsedContainer = Instance.new("Frame")
-		CollapsedContainer.Size = UDim2.new(1, 0, 0, 34)
+		CollapsedContainer.Size = UDim2.new(1, 0, 0, 32)
 		CollapsedContainer.BackgroundTransparency = 1
 		CollapsedContainer.ZIndex = 51
 		CollapsedContainer.Parent = WavesStatsFrame
 
-		local RadarPulseHolder = Instance.new("Frame")
-		RadarPulseHolder.Size = UDim2.new(0, 24, 0, 24)
-		RadarPulseHolder.Position = UDim2.new(0, 5, 0.5, -12)
-		RadarPulseHolder.BackgroundTransparency = 1
-		RadarPulseHolder.ZIndex = 52
-		RadarPulseHolder.Parent = CollapsedContainer
-
 		RadarDot = Instance.new("Frame")
 		RadarDot.AnchorPoint = Vector2.new(0.5, 0.5)
 		RadarDot.Size = UDim2.new(0, 8, 0, 8)
-		RadarDot.Position = UDim2.new(0.5, 0, 0.5, 0)
+		RadarDot.Position = UDim2.new(0, 16, 0.5, 0)
 		RadarDot.BackgroundColor3 = currentRadarColor
 		RadarDot.BorderSizePixel = 0
 		RadarDot.ZIndex = 54
-		RadarDot.Parent = RadarPulseHolder
+		RadarDot.Parent = CollapsedContainer
 		Instance.new("UICorner", RadarDot).CornerRadius = UDim.new(1, 0)
 
-		local CenterIcon = Instance.new("ImageLabel")
-		CenterIcon.Size = UDim2.new(0, 16, 0, 16)
-		CenterIcon.Position = UDim2.new(0, 37, 0.5, -8)
-		CenterIcon.BackgroundTransparency = 1
-		CenterIcon.Image = (Theme.Style == "Infinity") and LucideIcons.infinity or currentIconAsset
-		CenterIcon.ImageColor3 = Theme.IconTint
-		CenterIcon.ZIndex = 52
-		CenterIcon.Parent = CollapsedContainer
-		Instance.new("UICorner", CenterIcon).CornerRadius = UDim.new(1, 0)
+		local ChevronIcon = Instance.new("TextLabel")
+		ChevronIcon.Size = UDim2.new(0, 14, 1, 0)
+		ChevronIcon.Position = UDim2.new(0, 26, 0, 0)
+		ChevronIcon.BackgroundTransparency = 1
+		ChevronIcon.Text = ">"
+		ChevronIcon.TextColor3 = Theme.Accent
+		ChevronIcon.TextSize = 12
+		ChevronIcon.Font = Enum.Font.GothamBold
+		ChevronIcon.ZIndex = 53
+		ChevronIcon.Parent = CollapsedContainer
 
 		local CenterTitle = Instance.new("TextLabel")
-		CenterTitle.Size = UDim2.new(1, -98, 1, 0)
-		CenterTitle.Position = UDim2.new(0, 60, 0, 0)
+		CenterTitle.Size = UDim2.new(1, -74, 1, 0)
+		CenterTitle.Position = UDim2.new(0, 42, 0, 0)
 		CenterTitle.BackgroundTransparency = 1
 		CenterTitle.Text = titleText
 		CenterTitle.TextColor3 = Theme.Text
 		CenterTitle.TextSize = 10
 		CenterTitle.Font = Enum.Font.GothamBold
 		CenterTitle.TextXAlignment = Enum.TextXAlignment.Left
-		CenterTitle.TextTruncate = Enum.TextTruncate.AtEnd
 		CenterTitle.ZIndex = 52
 		CenterTitle.Parent = CollapsedContainer
+		attachTextShimmer(CenterTitle, Theme)
 
 		local WaveContainer = Instance.new("Frame")
-		WaveContainer.Size = UDim2.new(0, 22, 0, 16)
-		WaveContainer.Position = UDim2.new(1, -30, 0.5, -8)
+		WaveContainer.Size = UDim2.new(0, 20, 0, 15)
+		WaveContainer.Position = UDim2.new(1, -28, 0.5, -7.5)
 		WaveContainer.BackgroundTransparency = 1
 		WaveContainer.ZIndex = 52
 		WaveContainer.Parent = CollapsedContainer
-
 		local WaveLayout = Instance.new("UIListLayout")
 		WaveLayout.FillDirection = Enum.FillDirection.Horizontal
 		WaveLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
 		WaveLayout.VerticalAlignment = Enum.VerticalAlignment.Bottom
 		WaveLayout.Padding = UDim.new(0, 2)
 		WaveLayout.Parent = WaveContainer
-
 		local function makeWaveBar()
-			local bar = Instance.new("Frame")
-			bar.Size = UDim2.new(0, 4, 0, 8)
-			bar.BackgroundColor3 = currentRadarColor
-			bar.BorderSizePixel = 0
-			bar.ZIndex = 53
-			bar.Parent = WaveContainer
-			Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
-			return bar
+			local b = Instance.new("Frame")
+			b.Size = UDim2.new(0, 4, 0, 8)
+			b.BackgroundColor3 = currentRadarColor
+			b.BorderSizePixel = 0
+			b.ZIndex = 53
+			b.Parent = WaveContainer
+			Instance.new("UICorner", b).CornerRadius = UDim.new(1, 0)
+			return b
 		end
 		waveBar1, waveBar2, waveBar3 = makeWaveBar(), makeWaveBar(), makeWaveBar()
 
 		local ExpandedContainer = Instance.new("Frame")
-		ExpandedContainer.Size = UDim2.new(1, -16, 0, 186)
-		ExpandedContainer.Position = UDim2.new(0, 8, 0, 38)
+		ExpandedContainer.Size = UDim2.new(1, -14, 0, 162)
+		ExpandedContainer.Position = UDim2.new(0, 7, 0, 36)
 		ExpandedContainer.BackgroundTransparency = 1
 		ExpandedContainer.Visible = false
 		ExpandedContainer.ZIndex = 51
 		ExpandedContainer.Parent = WavesStatsFrame
 
-		local execName = getExecutorName()
 		local gameName = "Roblox Experience"
 		local playingCountText = "—"
-		local sessionStartClock = os.clock()
 
 		local HeaderCard = Instance.new("Frame")
-		HeaderCard.Size = UDim2.new(1, 0, 0, 62)
+		HeaderCard.Size = UDim2.new(1, 0, 0, 54)
 		HeaderCard.BackgroundColor3 = Theme.Surface
 		HeaderCard.BackgroundTransparency = 0.25
 		HeaderCard.ZIndex = 52
 		HeaderCard.Parent = ExpandedContainer
-		Instance.new("UICorner", HeaderCard).CornerRadius = UDim.new(0, 12)
-		local hcStroke = Instance.new("UIStroke")
-		hcStroke.Thickness = 1
-		hcStroke.Color = Theme.Border
-		hcStroke.Transparency = 0.82
-		hcStroke.Parent = HeaderCard
+		Instance.new("UICorner", HeaderCard).CornerRadius = UDim.new(0, 11)
 
-		PillAvatarImg = Instance.new("ImageLabel")
-		PillAvatarImg.Size = UDim2.new(0, 44, 0, 44)
-		PillAvatarImg.Position = UDim2.new(0, 9, 0.5, -22)
+		local PillAvatarImg = Instance.new("ImageLabel")
+		PillAvatarImg.Size = UDim2.new(0, 40, 0, 40)
+		PillAvatarImg.Position = UDim2.new(0, 8, 0.5, -20)
 		PillAvatarImg.BackgroundColor3 = Theme.SurfaceAlt
-		PillAvatarImg.Image = MUGSHOT_ASSET
+		PillAvatarImg.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", myUserId)
 		PillAvatarImg.ZIndex = 53
 		PillAvatarImg.Parent = HeaderCard
-		Instance.new("UICorner", PillAvatarImg).CornerRadius = UDim.new(0, 10)
+		Instance.new("UICorner", PillAvatarImg).CornerRadius = UDim.new(0, 9)
 
 		PillTimerLbl = Instance.new("TextLabel")
-		PillTimerLbl.Size = UDim2.new(0, 62, 0, 22)
-		PillTimerLbl.Position = UDim2.new(1, -71, 0, 9)
+		PillTimerLbl.Size = UDim2.new(0, 58, 0, 20)
+		PillTimerLbl.Position = UDim2.new(1, -66, 0, 8)
 		PillTimerLbl.BackgroundColor3 = Theme.SurfaceAlt
-		PillTimerLbl.BackgroundTransparency = 0.2
 		PillTimerLbl.Text = "0m 00s"
 		PillTimerLbl.TextColor3 = Theme.Accent
-		PillTimerLbl.TextSize = 9.5
+		PillTimerLbl.TextSize = 9
 		PillTimerLbl.Font = Enum.Font.GothamBold
 		PillTimerLbl.ZIndex = 53
 		PillTimerLbl.Parent = HeaderCard
-		Instance.new("UICorner", PillTimerLbl).CornerRadius = UDim.new(0, 7)
+		Instance.new("UICorner", PillTimerLbl).CornerRadius = UDim.new(0, 6)
 
-		PillNameLbl = Instance.new("TextLabel")
-		PillNameLbl.Size = UDim2.new(1, -134, 0, 16)
-		PillNameLbl.Position = UDim2.new(0, 61, 0, 8)
+		local PillNameLbl = Instance.new("TextLabel")
+		PillNameLbl.Size = UDim2.new(1, -124, 0, 15)
+		PillNameLbl.Position = UDim2.new(0, 54, 0, 7)
 		PillNameLbl.BackgroundTransparency = 1
 		PillNameLbl.Text = LocalPlayer.DisplayName
 		PillNameLbl.TextColor3 = Theme.Text
-		PillNameLbl.TextSize = 11.5
+		PillNameLbl.TextSize = 11
 		PillNameLbl.Font = Enum.Font.GothamBold
 		PillNameLbl.TextXAlignment = Enum.TextXAlignment.Left
-		PillNameLbl.TextTruncate = Enum.TextTruncate.AtEnd
 		PillNameLbl.ZIndex = 53
 		PillNameLbl.Parent = HeaderCard
 
 		PillSubLbl = Instance.new("TextLabel")
-		PillSubLbl.Size = UDim2.new(1, -72, 0, 28)
-		PillSubLbl.Position = UDim2.new(0, 61, 0, 25)
+		PillSubLbl.Size = UDim2.new(1, -64, 0, 26)
+		PillSubLbl.Position = UDim2.new(0, 54, 0, 22)
 		PillSubLbl.BackgroundTransparency = 1
 		PillSubLbl.Text = "@" .. LocalPlayer.Name .. " · " .. execName .. "\n" .. gameName
 		PillSubLbl.TextColor3 = Theme.Muted
-		PillSubLbl.TextSize = 9
+		PillSubLbl.TextSize = 8.5
 		PillSubLbl.Font = Enum.Font.GothamMedium
 		PillSubLbl.TextWrapped = true
 		PillSubLbl.TextXAlignment = Enum.TextXAlignment.Left
-		PillSubLbl.TextYAlignment = Enum.TextYAlignment.Top
 		PillSubLbl.ZIndex = 53
 		PillSubLbl.Parent = HeaderCard
-
-		local function refreshPillIdentity()
-			if streamerModeEnabled then
-				PillAvatarImg.Image = MUGSHOT_ASSET
-				PillNameLbl.Text = "Player"
-				PillSubLbl.Text = "@Player · " .. execName .. "\n" .. gameName
-			else
-				PillNameLbl.Text = LocalPlayer.DisplayName
-				PillSubLbl.Text = "@" .. LocalPlayer.Name .. " · " .. execName .. "\n" .. gameName
-				task.spawn(function()
-					pcall(function()
-						if not streamerModeEnabled then
-							PillAvatarImg.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", LocalPlayer.UserId)
-						end
-					end)
-				end)
-			end
-		end
-		refreshPillIdentity()
 
 		task.spawn(function()
 			pcall(function()
 				local info = MarketplaceService:GetProductInfo(game.PlaceId)
 				if info and info.Name then
 					gameName = info.Name
-					refreshPillIdentity()
+					PillSubLbl.Text = "@" .. LocalPlayer.Name .. " · " .. execName .. "\n" .. gameName
 				end
 			end)
 			local ok, body = pcall(function()
 				local req = (syn and syn.request) or (http and http.request) or request or http_request
 				if req then
-					local res = req({
-						Url = "https://games.roblox.com/v1/games?universeIds=" .. tostring(game.GameId),
-						Method = "GET",
-					})
+					local res = req({ Url = "https://games.roblox.com/v1/games?universeIds=" .. tostring(game.GameId), Method = "GET" })
 					return res and res.Body
 				end
 				return game:HttpGet("https://games.roblox.com/v1/games?universeIds=" .. tostring(game.GameId))
@@ -2558,232 +2302,123 @@ function RealmUI.CreateWindow(config)
 			if ok and type(body) == "string" then
 				local decoded = HttpService:JSONDecode(body)
 				local entry = decoded and decoded.data and decoded.data[1]
-				if entry and type(entry.playing) == "number" then
-					playingCountText = formatCount(entry.playing)
-				end
+				if entry and type(entry.playing) == "number" then playingCountText = formatCount(entry.playing) end
 			end
 		end)
 
 		local GridHolder = Instance.new("Frame")
-		GridHolder.Size = UDim2.new(1, 0, 0, 74)
-		GridHolder.Position = UDim2.new(0, 0, 0, 68)
+		GridHolder.Size = UDim2.new(1, 0, 0, 66)
+		GridHolder.Position = UDim2.new(0, 0, 0, 60)
 		GridHolder.BackgroundTransparency = 1
 		GridHolder.ZIndex = 52
 		GridHolder.Parent = ExpandedContainer
 
-		local function makeStatTile(colIndex, rowIndex, labelText)
+		local function makeStatTile(col, row, txt)
 			local tile = Instance.new("Frame")
-			tile.Size = UDim2.new(0.5, -4, 0, 34)
-			tile.Position = UDim2.new(colIndex == 0 and 0 or 0.5, colIndex == 0 and 0 or 4, 0, rowIndex == 0 and 0 or 40)
+			tile.Size = UDim2.new(0.5, -4, 0, 30)
+			tile.Position = UDim2.new(col == 0 and 0 or 0.5, col == 0 and 0 or 4, 0, row == 0 and 0 or 36)
 			tile.BackgroundColor3 = Theme.Surface
-			tile.BackgroundTransparency = 0.25
 			tile.ZIndex = 53
 			tile.Parent = GridHolder
-			Instance.new("UICorner", tile).CornerRadius = UDim.new(0, 10)
-			local tStroke = Instance.new("UIStroke")
-			tStroke.Thickness = 1
-			tStroke.Color = Theme.Border
-			tStroke.Transparency = 0.85
-			tStroke.Parent = tile
-
+			Instance.new("UICorner", tile).CornerRadius = UDim.new(0, 9)
 			local lbl = Instance.new("TextLabel")
-			lbl.Size = UDim2.new(1, -18, 1, 0)
-			lbl.Position = UDim2.new(0, 12, 0, 0)
+			lbl.Size = UDim2.new(1, -12, 1, 0)
+			lbl.Position = UDim2.new(0, 10, 0, 0)
 			lbl.BackgroundTransparency = 1
-			lbl.Text = labelText
+			lbl.Text = txt
 			lbl.TextColor3 = Theme.Text
-			lbl.TextSize = 10
+			lbl.TextSize = 9.5
 			lbl.Font = Enum.Font.GothamBold
 			lbl.TextXAlignment = Enum.TextXAlignment.Left
 			lbl.ZIndex = 54
 			lbl.Parent = tile
 			return lbl
 		end
-
 		FpsCardLbl = makeStatTile(0, 0, "FPS 60")
 		PingCardLbl = makeStatTile(1, 0, "Ping 0 ms")
 		PlrCardLbl = makeStatTile(0, 1, "Players 1")
-		OnlineCardLbl = makeStatTile(1, 1, "Playing —")
+		OnlineCardLbl = makeStatTile(1, 1, "Game Players —")
 
 		local RestoreBtn = Instance.new("TextButton")
-		RestoreBtn.Size = UDim2.new(1, 0, 0, 34)
-		RestoreBtn.Position = UDim2.new(0, 0, 0, 148)
+		RestoreBtn.Size = UDim2.new(1, 0, 0, 30)
+		RestoreBtn.Position = UDim2.new(0, 0, 0, 132)
 		RestoreBtn.BackgroundColor3 = Theme.SurfaceAlt
-		RestoreBtn.BackgroundTransparency = 0.15
 		RestoreBtn.Text = ">  Restore Window"
 		RestoreBtn.TextColor3 = Theme.Text
-		RestoreBtn.TextSize = 10.5
+		RestoreBtn.TextSize = 10
 		RestoreBtn.Font = Enum.Font.GothamBold
 		RestoreBtn.ZIndex = 53
 		RestoreBtn.Parent = ExpandedContainer
-		Instance.new("UICorner", RestoreBtn).CornerRadius = UDim.new(0, 10)
-		local rStroke = Instance.new("UIStroke")
-		rStroke.Thickness = 1
-		rStroke.Color = Theme.Accent
-		rStroke.Transparency = 0.65
-		rStroke.Parent = RestoreBtn
+		Instance.new("UICorner", RestoreBtn).CornerRadius = UDim.new(0, 9)
 
 		local function setExpanded(state)
 			isPillExpanded = state
 			ExpandedContainer.Visible = isPillExpanded
-			TweenService:Create(WavesCorner, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-				CornerRadius = isPillExpanded and UDim.new(0, 16) or UDim.new(1, 0),
-			}):Play()
-			TweenService:Create(WavesStatsFrame, TweenInfo.new(0.26, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-				Size = isPillExpanded and UDim2.new(0, 356, 0, 232) or UDim2.new(0, 206, 0, 34),
-			}):Play()
+			TweenService:Create(WavesCorner, TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { CornerRadius = isPillExpanded and UDim.new(0, 15) or UDim.new(1, 0) }):Play()
+			TweenService:Create(WavesStatsFrame, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = isPillExpanded and UDim2.new(0, 336, 0, 204) or UDim2.new(0, 198, 0, 32) }):Play()
 		end
 
-		local setWavesPos = attachDrag(WavesStatsFrame, { WavesStatsFrame }, { RestoreBtn }, function()
-			setExpanded(not isPillExpanded)
-		end)
-
+		local setWavesPos = attachDrag(WavesStatsFrame, { WavesStatsFrame }, { RestoreBtn }, function() setExpanded(not isPillExpanded) end)
 		RestoreBtn.MouseButton1Click:Connect(function()
-			playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
 			setExpanded(false)
 			resetAllPositions(true)
 			openWindow()
 		end)
-
 		table.insert(positionResetters, function(animate)
 			setExpanded(false)
-			setWavesPos(UDim2.new(0.5, -103, 0, 8), animate)
+			setWavesPos(UDim2.new(0.5, -99, 0, 8), animate)
 		end)
-
-		local prevStreamerHook = onStreamerStateChanged
-		onStreamerStateChanged = function(enabled)
-			if prevStreamerHook then pcall(prevStreamerHook, enabled) end
-			refreshPillIdentity()
-		end
 
 		task.spawn(function()
 			while WavesStatsFrame and WavesStatsFrame.Parent do
-				if PillTimerLbl then
-					PillTimerLbl.Text = formatElapsed(os.clock() - sessionStartClock)
-				end
-				if OnlineCardLbl then
-					OnlineCardLbl.Text = "Playing " .. playingCountText
-				end
+				local elapsed = mySession.Active and (mySession.AccumulatedSeconds + (os.clock() - mySession.StartClock)) or 0
+				PillTimerLbl.Text = formatElapsed(elapsed)
+				OnlineCardLbl.Text = "Game Players " .. playingCountText
 				task.wait(1)
 			end
 		end)
 	end
 
-	local refreshTopRightMugshot = nil
-	if pillUIFPSEnabled then
-		StatsFrame = Instance.new("Frame")
-		StatsFrame.Name = "StatsFrame"
-		StatsFrame.Size = UDim2.new(0, 236, 0, 32)
-		StatsFrame.Position = UDim2.new(1, -248, 0, 8)
-		StatsFrame.BackgroundColor3 = Theme.Shell
-		StatsFrame.BackgroundTransparency = 0.05
-		StatsFrame.Visible = false
-		StatsFrame.ZIndex = 50
-		StatsFrame.Parent = ScreenGui
-		Instance.new("UICorner", StatsFrame).CornerRadius = UDim.new(1, 0)
-		attachDualMovingBorders(StatsFrame, Theme, 2.2)
-
-		RightHeadshot = Instance.new("ImageLabel")
-		RightHeadshot.Size = UDim2.new(0, 24, 0, 24)
-		RightHeadshot.Position = UDim2.new(0, 5, 0.5, -12)
-		RightHeadshot.BackgroundColor3 = Theme.SurfaceAlt
-		RightHeadshot.ImageColor3 = Color3.fromRGB(255, 255, 255)
-		RightHeadshot.ZIndex = 52
-		RightHeadshot.Parent = StatsFrame
-		Instance.new("UICorner", RightHeadshot).CornerRadius = UDim.new(1, 0)
-
-		refreshTopRightMugshot = function()
-			if streamerModeEnabled then
-				RightHeadshot.Image = MUGSHOT_ASSET
-			else
-				task.spawn(function()
-					pcall(function()
-						if not streamerModeEnabled then
-							RightHeadshot.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", LocalPlayer.UserId)
-						end
-					end)
-				end)
-			end
-		end
-		refreshTopRightMugshot()
-
-		local BadgeHolder = Instance.new("Frame")
-		BadgeHolder.Size = UDim2.new(1, -35, 1, 0)
-		BadgeHolder.Position = UDim2.new(0, 32, 0, 0)
-		BadgeHolder.BackgroundTransparency = 1
-		BadgeHolder.ZIndex = 51
-		BadgeHolder.Parent = StatsFrame
-
-		local StatsLayout = Instance.new("UIListLayout")
-		StatsLayout.FillDirection = Enum.FillDirection.Horizontal
-		StatsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
-		StatsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-		StatsLayout.Padding = UDim.new(0, 4)
-		StatsLayout.Parent = BadgeHolder
-
-		local function makeBadge(txt)
-			local l = Instance.new("TextLabel")
-			l.Size = UDim2.new(0, 62, 1, 0)
-			l.BackgroundTransparency = 1
-			l.Text = txt
-			l.TextColor3 = Theme.Text
-			l.TextSize = 8.5
-			l.Font = Enum.Font.GothamBold
-			l.ZIndex = 52
-			l.Parent = BadgeHolder
-			return l
-		end
-		PingLabel = makeBadge("0 MS")
-		FpsLabel = makeBadge("60 FPS")
-		PlayersLabel = makeBadge("1 PLR")
-		local setStatsPos = attachDrag(StatsFrame, { StatsFrame }, nil, nil)
-		table.insert(positionResetters, function(animate) setStatsPos(UDim2.new(1, -248, 0, 8), animate) end)
-	end
-
-	local prevStreamerHook2 = onStreamerStateChanged
-	onStreamerStateChanged = function(enabled)
-		if prevStreamerHook2 then pcall(prevStreamerHook2, enabled) end
-		if refreshProfileCard then pcall(refreshProfileCard) end
-		if refreshTopRightMugshot then pcall(refreshTopRightMugshot) end
-	end
-
 	local frameCount, fpsTimer, currentFps = 0, 0, 60
-	local smoothH1, smoothH2, smoothH3 = 8, 10, 8
 	RunService.RenderStepped:Connect(function(dt)
-		pcall(function()
-			fpsTimer += dt
-			frameCount += 1
-			if fpsTimer >= 0.5 then
-				currentFps = math.floor((frameCount / fpsTimer) + 0.5)
-				frameCount = 0
-				fpsTimer = 0
-				currentRadarColor = getFpsRadarColor(currentFps)
-			end
-			local ping = math.floor(LocalPlayer:GetNetworkPing() * 1000)
-			local plrCount = #Players:GetPlayers()
-			if FpsLabel then FpsLabel.Text = currentFps .. " FPS" end
-			if PingLabel then PingLabel.Text = ping .. " MS" end
-			if PlayersLabel then PlayersLabel.Text = plrCount .. " PLR" end
-			if FpsCardLbl then FpsCardLbl.Text = "FPS " .. currentFps end
-			if PingCardLbl then PingCardLbl.Text = "Ping " .. ping .. " ms" end
-			if PlrCardLbl then PlrCardLbl.Text = "Players " .. plrCount end
-			if RadarDot then RadarDot.BackgroundColor3 = currentRadarColor end
-			if waveBar1 and waveBar2 and waveBar3 then
-				local t = os.clock() * 4.5
-				local alpha = math.clamp(dt * 12, 0, 1)
-				smoothH1 += (math.clamp(10 + math.sin(t) * 5, 5, 16) - smoothH1) * alpha
-				smoothH2 += (math.clamp(10 + math.sin(t + 1.1) * 5.5, 5, 16) - smoothH2) * alpha
-				smoothH3 += (math.clamp(10 + math.sin(t + 2.2) * 5, 5, 16) - smoothH3) * alpha
-				waveBar1.Size = UDim2.new(0, 4, 0, math.floor(smoothH1))
-				waveBar2.Size = UDim2.new(0, 4, 0, math.floor(smoothH2))
-				waveBar3.Size = UDim2.new(0, 4, 0, math.floor(smoothH3))
-				waveBar1.BackgroundColor3 = currentRadarColor
-				waveBar2.BackgroundColor3 = currentRadarColor
-				waveBar3.BackgroundColor3 = currentRadarColor
-			end
-		end)
+		if resizing then
+			local alpha = math.clamp(dt * 22, 0, 1)
+			targetWidth += (desiredSize.X - targetWidth) * alpha
+			targetHeight += (desiredSize.Y - targetHeight) * alpha
+			Main.Size = UDim2.new(0, targetWidth, 0, targetHeight)
+		end
+		local showGrip = Main.Visible and Main.AbsoluteSize.X > 140 and Main.AbsoluteSize.Y > 120
+		ResizeGrip.Visible = showGrip
+		if showGrip then
+			ResizeGrip.Position = UDim2.fromOffset(Main.AbsolutePosition.X + Main.AbsoluteSize.X - 4, Main.AbsolutePosition.Y + Main.AbsoluteSize.Y - 4)
+		end
+
+		fpsTimer += dt
+		frameCount += 1
+		if fpsTimer >= 0.5 then
+			currentFps = math.floor((frameCount / fpsTimer) + 0.5)
+			frameCount = 0
+			fpsTimer = 0
+			currentRadarColor = getFpsRadarColor(currentFps)
+		end
+		local ping = math.floor(LocalPlayer:GetNetworkPing() * 1000)
+		local plrCount = #Players:GetPlayers()
+		if FpsCardLbl then FpsCardLbl.Text = "FPS " .. currentFps end
+		if PingCardLbl then PingCardLbl.Text = "Ping " .. ping .. " ms" end
+		if PlrCardLbl then PlrCardLbl.Text = "Players " .. plrCount end
+		if RadarDot then RadarDot.BackgroundColor3 = currentRadarColor end
+		if waveBar1 and waveBar2 and waveBar3 then
+			local t = os.clock() * 4.5
+			waveBar1.Size = UDim2.new(0, 4, 0, math.floor(math.clamp(10 + math.sin(t) * 5, 5, 15)))
+			waveBar2.Size = UDim2.new(0, 4, 0, math.floor(math.clamp(10 + math.sin(t + 1.1) * 5.5, 5, 15)))
+			waveBar3.Size = UDim2.new(0, 4, 0, math.floor(math.clamp(10 + math.sin(t + 2.2) * 5, 5, 15)))
+			waveBar1.BackgroundColor3 = currentRadarColor
+			waveBar2.BackgroundColor3 = currentRadarColor
+			waveBar3.BackgroundColor3 = currentRadarColor
+		end
 	end)
 
+	-- Tabs & Sections
 	local tabs, activeTabObject, searchableItems = {}, nil, {}
 	searchFilterCallback = function(query)
 		for _, item in pairs(searchableItems) do
@@ -2797,73 +2432,33 @@ function RealmUI.CreateWindow(config)
 	function window:CreateTab(tabConfig)
 		local tabObj = {}
 		if type(tabConfig) == "string" then tabConfig = { name = tabConfig } end
-		tabConfig = type(tabConfig) == "table" and tabConfig or {}
 		local tabName = hasText(tabConfig.name or tabConfig.Name) and tostring(tabConfig.name or tabConfig.Name) or "Tab"
-		local tabIconId = getIconAsset(tabConfig.icon or tabConfig.Icon)
 
 		local TabBtn = Instance.new("TextButton")
 		TabBtn.Size = UDim2.new(1, 0, 0, 32)
 		TabBtn.BackgroundColor3 = Theme.Surface
 		TabBtn.Text = ""
-		TabBtn.ClipsDescendants = true
 		TabBtn.ZIndex = 6
 		TabBtn.Parent = TabContainer
 		Instance.new("UICorner", TabBtn).CornerRadius = UDim.new(0, 9)
 
-		local GlowLine = Instance.new("Frame")
-		GlowLine.Size = UDim2.new(0, 3, 0, 16)
-		GlowLine.Position = UDim2.new(0, 4, 0.5, -8)
-		GlowLine.BackgroundColor3 = Theme.Accent
-		GlowLine.BackgroundTransparency = 1
-		GlowLine.BorderSizePixel = 0
-		GlowLine.ZIndex = 7
-		GlowLine.Parent = TabBtn
-		Instance.new("UICorner", GlowLine).CornerRadius = UDim.new(1, 0)
-
-		if tabIconId ~= "" then
-			local TIcon = Instance.new("ImageLabel")
-			TIcon.Size = UDim2.new(0, 14, 0, 14)
-			TIcon.Position = UDim2.new(0, 12, 0.5, -7)
-			TIcon.BackgroundTransparency = 1
-			TIcon.Image = tabIconId
-			TIcon.ImageColor3 = Theme.IconTint
-			TIcon.ZIndex = 8
-			TIcon.Parent = TabBtn
-		end
-
 		local TabText = Instance.new("TextLabel")
-		TabText.Size = UDim2.new(1, tabIconId ~= "" and -36 or -18, 1, 0)
-		TabText.Position = UDim2.new(0, tabIconId ~= "" and 30 or 12, 0, 0)
+		TabText.Size = UDim2.new(1, -34, 1, 0)
+		TabText.Position = UDim2.new(0, 30, 0, 0)
 		TabText.BackgroundTransparency = 1
 		TabText.Text = tabName
 		TabText.TextColor3 = Theme.Muted
 		TabText.Font = Enum.Font.GothamMedium
 		TabText.TextSize = 11.5
 		TabText.TextXAlignment = Enum.TextXAlignment.Left
-		TabText.TextTruncate = Enum.TextTruncate.AtEnd
 		TabText.ZIndex = 8
 		TabText.Parent = TabBtn
-
-		local TabTagStrip = Instance.new("Frame")
-		TabTagStrip.Size = UDim2.new(0, 74, 1, 0)
-		TabTagStrip.Position = UDim2.new(1, -78, 0, 0)
-		TabTagStrip.BackgroundTransparency = 1
-		TabTagStrip.ZIndex = 8
-		TabTagStrip.Parent = TabBtn
-
-		local TabTagLayout = Instance.new("UIListLayout")
-		TabTagLayout.FillDirection = Enum.FillDirection.Horizontal
-		TabTagLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
-		TabTagLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-		TabTagLayout.Padding = UDim.new(0, 3)
-		TabTagLayout.Parent = TabTagStrip
 
 		local Page = Instance.new("ScrollingFrame")
 		Page.Size = UDim2.new(1, -12, 1, -10)
 		Page.Position = UDim2.new(0, 6, 0, 5)
 		Page.BackgroundTransparency = 1
 		Page.ScrollBarThickness = 2
-		Page.ScrollBarImageColor3 = Theme.AccentSoft
 		Page.AutomaticCanvasSize = Enum.AutomaticSize.Y
 		Page.CanvasSize = UDim2.new(0, 0, 0, 0)
 		Page.Visible = false
@@ -2896,36 +2491,22 @@ function RealmUI.CreateWindow(config)
 		RightLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncCanvas)
 
 		local function selectTab()
-			playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
-			if settingsOpen then toggleSettingsView(false) end
+			showView("tabs")
 			for _, t in ipairs(tabs) do
 				t.Page.Visible = false
-				TweenService:Create(t.Button, TWEEN_INFO, { BackgroundColor3 = Theme.Surface }):Play()
-				TweenService:Create(t.Label, TWEEN_INFO, { TextColor3 = Theme.Muted }):Play()
-				TweenService:Create(t.Glow, TWEEN_INFO, { BackgroundTransparency = 1 }):Play()
+				t.Button.BackgroundColor3 = Theme.Surface
+				t.Label.TextColor3 = Theme.Muted
 			end
 			Page.Visible = true
 			activeTabObject = tabObj
-			TweenService:Create(TabBtn, TWEEN_INFO, { BackgroundColor3 = Theme.SurfaceAlt }):Play()
-			TweenService:Create(TabText, TWEEN_INFO, { TextColor3 = Theme.Text }):Play()
-			TweenService:Create(GlowLine, TWEEN_INFO, { BackgroundTransparency = 0 }):Play()
+			TabBtn.BackgroundColor3 = Theme.SurfaceAlt
+			TabText.TextColor3 = Theme.Text
 		end
 
 		TabBtn.MouseButton1Click:Connect(selectTab)
-		tabObj.Button, tabObj.Label, tabObj.Page, tabObj.Glow = TabBtn, TabText, Page, GlowLine
-		tabObj.tagCount = 0
+		tabObj.Button, tabObj.Label, tabObj.Page = TabBtn, TabText, Page
 		table.insert(tabs, tabObj)
 		if not activeTabObject then selectTab() end
-
-		function tabObj:JumpTo() selectTab() end
-		function tabObj:Tag(tagConfig)
-			if tabObj.tagCount >= MAX_TAB_TAGS then return nil end
-			local tagApi = createPillTagUI(TabTagStrip, tagConfig, Theme, function()
-				tabObj.tagCount = math.max(0, tabObj.tagCount - 1)
-			end)
-			if tagApi then tabObj.tagCount += 1 end
-			return tagApi
-		end
 
 		function tabObj:CreateSection(columnSide, sectionTitle)
 			local section = {}
@@ -2933,143 +2514,18 @@ function RealmUI.CreateWindow(config)
 			local SectionFrame = Instance.new("Frame")
 			SectionFrame.Size = UDim2.new(1, 0, 0, 36)
 			SectionFrame.BackgroundColor3 = Theme.Surface
-			SectionFrame.BackgroundTransparency = 0.15
-			SectionFrame.BorderSizePixel = 0
 			SectionFrame.ZIndex = 6
 			SectionFrame.Parent = targetCol
 			Instance.new("UICorner", SectionFrame).CornerRadius = UDim.new(0, 10)
-
-			local SecTitle = Instance.new("TextLabel")
-			SecTitle.Size = UDim2.new(1, -16, 0, 24)
-			SecTitle.Position = UDim2.new(0, 10, 0, 0)
-			SecTitle.BackgroundTransparency = 1
-			SecTitle.Text = hasText(sectionTitle) and tostring(sectionTitle) or "Section"
-			SecTitle.TextColor3 = Theme.Text
-			SecTitle.TextSize = 11
-			SecTitle.Font = Enum.Font.GothamBold
-			SecTitle.TextXAlignment = Enum.TextXAlignment.Left
-			SecTitle.ZIndex = 7
-			SecTitle.Parent = SectionFrame
-
 			local InnerList = Instance.new("UIListLayout")
 			InnerList.Padding = UDim.new(0, 5)
 			InnerList.HorizontalAlignment = Enum.HorizontalAlignment.Center
 			InnerList.Parent = SectionFrame
-
 			InnerList:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
 				SectionFrame.Size = UDim2.new(1, 0, 0, InnerList.AbsoluteContentSize.Y + 12)
 			end)
 
-			local function isItemSavingEnabled(itemCfg)
-				if windowConfigSaving then
-					return true
-				end
-				return type(itemCfg) == "table" and itemCfg.ConfigurationSaving == true
-			end
-
-			function section:CreateToggle(name, desc, default, callback, itemConfig)
-				if type(callback) == "table" and itemConfig == nil then
-					itemConfig = callback
-					callback = nil
-				end
-				local saveThis = isItemSavingEnabled(itemConfig)
-				local key = "toggle:" .. tabName .. ":" .. tostring(sectionTitle) .. ":" .. tostring(name or "Toggle")
-				local state = (default == true)
-				if saveThis then
-					local store = loadElementConfigStore()
-					if store[key] ~= nil then state = (store[key] == true) end
-				end
-
-				local hasDesc = hasText(desc)
-				local ToggleItem = Instance.new("Frame")
-				ToggleItem.Size = UDim2.new(1, -14, 0, hasDesc and 36 or 26)
-				ToggleItem.BackgroundTransparency = 1
-				ToggleItem:SetAttribute("SearchName", tostring(name or "") .. " " .. tostring(desc or ""))
-				table.insert(searchableItems, ToggleItem)
-				ToggleItem.Parent = SectionFrame
-
-				local Label = Instance.new("TextLabel")
-				Label.Size = UDim2.new(1, -48, 0, 15)
-				Label.Position = UDim2.new(0, 4, 0, hasDesc and 2 or 5)
-				Label.BackgroundTransparency = 1
-				Label.Text = tostring(name or "Toggle")
-				Label.TextColor3 = Theme.Text
-				Label.TextSize = 10.5
-				Label.Font = Enum.Font.GothamMedium
-				Label.TextXAlignment = Enum.TextXAlignment.Left
-				Label.ZIndex = 7
-				Label.Parent = ToggleItem
-
-				if hasDesc then
-					local DescLabel = Instance.new("TextLabel")
-					DescLabel.Size = UDim2.new(1, -48, 0, 12)
-					DescLabel.Position = UDim2.new(0, 4, 0, 18)
-					DescLabel.BackgroundTransparency = 1
-					DescLabel.Text = tostring(desc)
-					DescLabel.TextColor3 = Theme.Muted
-					DescLabel.TextSize = 8.5
-					DescLabel.Font = Enum.Font.Gotham
-					DescLabel.TextXAlignment = Enum.TextXAlignment.Left
-					DescLabel.ZIndex = 7
-					DescLabel.Parent = ToggleItem
-				end
-
-				local TBtn = Instance.new("TextButton")
-				TBtn.Size = UDim2.new(0, 34, 0, 18)
-				TBtn.Position = UDim2.new(1, -36, 0.5, -9)
-				TBtn.BackgroundColor3 = state and Theme.ToggleOn or Theme.ToggleOff
-				TBtn.Text = ""
-				TBtn.ZIndex = 7
-				TBtn.Parent = ToggleItem
-				Instance.new("UICorner", TBtn).CornerRadius = UDim.new(1, 0)
-
-				local Circle = Instance.new("Frame")
-				Circle.Size = UDim2.new(0, 12, 0, 12)
-				Circle.Position = state and UDim2.new(1, -15, 0.5, -6) or UDim2.new(0, 3, 0.5, -6)
-				Circle.BackgroundColor3 = state and Theme.ToggleThumbOn or Theme.Text
-				Circle.ZIndex = 8
-				Circle.Parent = TBtn
-				Instance.new("UICorner", Circle).CornerRadius = UDim.new(1, 0)
-
-				if saveThis and state then
-					task.defer(function() pcall(callback, state) end)
-				end
-
-				TBtn.MouseButton1Click:Connect(function()
-					playSound("rbxassetid://75698187458888", soundEnabled, 2.0)
-					local nextState = not state
-					local function applyToggle()
-						state = nextState
-						TweenService:Create(Circle, TWEEN_INFO, {
-							Position = state and UDim2.new(1, -15, 0.5, -6) or UDim2.new(0, 3, 0.5, -6),
-							BackgroundColor3 = state and Theme.ToggleThumbOn or Theme.Text,
-						}):Play()
-						TweenService:Create(TBtn, TWEEN_INFO, { BackgroundColor3 = state and Theme.ToggleOn or Theme.ToggleOff }):Play()
-						if saveThis then
-							local store = loadElementConfigStore()
-							store[key] = state
-							saveElementConfigStore(store)
-						end
-						if callback then pcall(callback, state) end
-					end
-
-					local warnCfg = type(itemConfig) == "table" and itemConfig.WarnUI or nil
-					if warnCfg then
-						runWithWarnUI(ScreenGui, Theme, soundEnabled, warnCfg, key, applyToggle, nil)
-					else
-						applyToggle()
-					end
-				end)
-			end
-
 			function section:CreateButton(name, callback, itemConfig)
-				if type(callback) == "table" and itemConfig == nil then
-					itemConfig = callback
-					callback = nil
-				end
-				local saveThis = isItemSavingEnabled(itemConfig)
-				local key = "button:" .. tabName .. ":" .. tostring(sectionTitle) .. ":" .. tostring(name or "Button")
-
 				local Btn = Instance.new("TextButton")
 				Btn.Size = UDim2.new(1, -14, 0, 26)
 				Btn.BackgroundColor3 = Theme.SurfaceAlt
@@ -3083,166 +2539,17 @@ function RealmUI.CreateWindow(config)
 				table.insert(searchableItems, Btn)
 				Btn.Parent = SectionFrame
 				Instance.new("UICorner", Btn).CornerRadius = UDim.new(0, 8)
-
-				if saveThis then
-					local store = loadElementConfigStore()
-					if store[key] == true then
-						Btn.Text = "  " .. tostring(name or "Button") .. "  [Saved]"
-					end
-				end
-
 				Btn.MouseButton1Click:Connect(function()
-					playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
-					local function executeBtn()
-						if saveThis then
-							local store = loadElementConfigStore()
-							store[key] = true
-							saveElementConfigStore(store)
-							Btn.Text = "  " .. tostring(name or "Button") .. "  [Saved]"
-						end
-						if callback then pcall(callback) end
-					end
-
 					local warnCfg = type(itemConfig) == "table" and itemConfig.WarnUI or nil
 					if warnCfg then
-						runWithWarnUI(ScreenGui, Theme, soundEnabled, warnCfg, key, executeBtn, nil)
-					else
-						executeBtn()
+						runWithWarnUI(ScreenGui, Theme, soundEnabled, warnCfg, tostring(name), callback, nil)
+					elseif callback then
+						pcall(callback)
 					end
 				end)
 			end
-
-			function section:CreateSlider(name, min, max, default, callback, itemConfig)
-				if type(callback) == "table" and itemConfig == nil then
-					itemConfig = callback
-					callback = nil
-				end
-				min = tonumber(min) or 0
-				max = tonumber(max) or 100
-				local saveThis = isItemSavingEnabled(itemConfig)
-				local key = "slider:" .. tabName .. ":" .. tostring(sectionTitle) .. ":" .. tostring(name or "Slider")
-				local value = math.clamp(tonumber(default) or min, min, max)
-				if saveThis then
-					local store = loadElementConfigStore()
-					if type(store[key]) == "number" then
-						value = math.clamp(store[key], min, max)
-					end
-				end
-				local span = (max == min) and 1 or (max - min)
-
-				local SliderItem = Instance.new("Frame")
-				SliderItem.Size = UDim2.new(1, -14, 0, 38)
-				SliderItem.BackgroundTransparency = 1
-				SliderItem:SetAttribute("SearchName", tostring(name or ""))
-				table.insert(searchableItems, SliderItem)
-				SliderItem.Parent = SectionFrame
-
-				local Label = Instance.new("TextLabel")
-				Label.Size = UDim2.new(1, -54, 0, 15)
-				Label.Position = UDim2.new(0, 4, 0, 2)
-				Label.BackgroundTransparency = 1
-				Label.Text = tostring(name or "Slider")
-				Label.TextColor3 = Theme.Text
-				Label.TextSize = 10.5
-				Label.Font = Enum.Font.GothamMedium
-				Label.TextXAlignment = Enum.TextXAlignment.Left
-				Label.ZIndex = 7
-				Label.Parent = SliderItem
-
-				local ValLabel = Instance.new("TextLabel")
-				ValLabel.Size = UDim2.new(0, 48, 0, 15)
-				ValLabel.Position = UDim2.new(1, -50, 0, 2)
-				ValLabel.BackgroundTransparency = 1
-				ValLabel.Text = tostring(value)
-				ValLabel.TextColor3 = Theme.Text
-				ValLabel.TextSize = 10.5
-				ValLabel.Font = Enum.Font.GothamBold
-				ValLabel.TextXAlignment = Enum.TextXAlignment.Right
-				ValLabel.ZIndex = 7
-				ValLabel.Parent = SliderItem
-
-				local SliderBar = Instance.new("Frame")
-				SliderBar.Size = UDim2.new(1, -8, 0, 6)
-				SliderBar.Position = UDim2.new(0, 4, 0, 24)
-				SliderBar.BackgroundColor3 = Theme.ToggleOff
-				SliderBar.BorderSizePixel = 0
-				SliderBar.ZIndex = 7
-				SliderBar.Parent = SliderItem
-				Instance.new("UICorner", SliderBar).CornerRadius = UDim.new(1, 0)
-
-				local SliderFill = Instance.new("Frame")
-				SliderFill.Size = UDim2.new((value - min) / span, 0, 1, 0)
-				SliderFill.BackgroundColor3 = Theme.Accent
-				SliderFill.BorderSizePixel = 0
-				SliderFill.ZIndex = 8
-				SliderFill.Parent = SliderBar
-				Instance.new("UICorner", SliderFill).CornerRadius = UDim.new(1, 0)
-
-				if saveThis then
-					task.defer(function() pcall(callback, value) end)
-				end
-
-				local function commitSliderValue(newVal)
-					value = newVal
-					local pct = (value - min) / span
-					SliderFill.Size = UDim2.new(pct, 0, 1, 0)
-					ValLabel.Text = tostring(value)
-					if saveThis then
-						local store = loadElementConfigStore()
-						store[key] = value
-						saveElementConfigStore(store)
-					end
-					if callback then pcall(callback, value) end
-				end
-
-				local dragging = false
-				local lastInput = nil
-				local function updateSlider(input, finalize)
-					if not input then return end
-					local pos = math.clamp((input.Position.X - SliderBar.AbsolutePosition.X) / math.max(1, SliderBar.AbsoluteSize.X), 0, 1)
-					local candidate = math.floor(min + (max - min) * pos)
-					local warnCfg = type(itemConfig) == "table" and itemConfig.WarnUI or nil
-					if warnCfg and finalize and candidate ~= value then
-						runWithWarnUI(ScreenGui, Theme, soundEnabled, warnCfg, key, function()
-							commitSliderValue(candidate)
-						end, function()
-							local curPct = (value - min) / span
-							SliderFill.Size = UDim2.new(curPct, 0, 1, 0)
-							ValLabel.Text = tostring(value)
-						end)
-					elseif not warnCfg then
-						commitSliderValue(candidate)
-					else
-						SliderFill.Size = UDim2.new(pos, 0, 1, 0)
-						ValLabel.Text = tostring(candidate)
-					end
-				end
-
-				SliderBar.InputBegan:Connect(function(input)
-					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-						dragging = true
-						lastInput = input
-						updateSlider(input, false)
-					end
-				end)
-				UserInputService.InputEnded:Connect(function(input)
-					if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
-						dragging = false
-						updateSlider(lastInput or input, true)
-						lastInput = nil
-					end
-				end)
-				UserInputService.InputChanged:Connect(function(input)
-					if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-						lastInput = input
-						updateSlider(input, false)
-					end
-				end)
-			end
-
 			return section
 		end
-
 		return tabObj
 	end
 
