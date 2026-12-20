@@ -1,4 +1,4 @@
---// RealmUI Module (Inline WarnUI, Nested IgnoreCheckbox + ConfigurationSaving, Outside _| Resize Grip, Button-Safe Drag)
+--// RealmUI Module (Inline WarnUI, Nested IgnoreCheckbox + ConfigurationSaving, Smooth Outside _| Resize Grip, Theme-Synced Expanded Pill Card)
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
@@ -41,6 +41,9 @@ local LucideIcons = {
 local MUGSHOT_ASSET = "rbxthumb://type=AvatarHeadShot&id=1&w=150&h=150"
 local STUDIO_ICON = "rbxassetid://11570895459"
 local WARN_ICON = "rbxassetid://83610207246939"
+
+local DEFAULT_WINDOW_WIDTH = 560
+local DEFAULT_WINDOW_HEIGHT = 280
 
 local Themes = {
 	Default = {
@@ -238,6 +241,25 @@ local function getExecutorName()
 	return ok and name or "Delta"
 end
 
+local function formatCount(n)
+	n = tonumber(n)
+	if not n or n <= 0 then return "—" end
+	if n >= 1000000 then return string.format("%.1fM", n / 1000000) end
+	if n >= 1000 then return string.format("%.1fK", n / 1000) end
+	return tostring(math.floor(n))
+end
+
+local function formatElapsed(sec)
+	sec = math.max(0, math.floor(sec))
+	local h = math.floor(sec / 3600)
+	local m = math.floor((sec % 3600) / 60)
+	local s = sec % 60
+	if h > 0 then
+		return string.format("%dh %02dm", h, m)
+	end
+	return string.format("%dm %02ds", m, s)
+end
+
 local function getProtectedParent(resetExisting)
 	local base
 	if gethui then
@@ -275,7 +297,6 @@ local function playSound(soundId, enabled, volume)
 	end)
 end
 
--- Delta-only drag with ignoreHandles so buttons (Minimize/Close/Settings) never trigger movement
 local function attachDrag(targetObject, handles, ignoreHandles, onTap)
 	local dragging = false
 	local moved = false
@@ -653,7 +674,6 @@ local function escapePattern(s)
 	return tostring(s):gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1")
 end
 
--- Helper: reads nested IgnoreCheckbox = { Enabled = true, ConfigurationSaving = true } (also supports boolean)
 local function getIgnoreConfig(opts)
 	local raw = opts and opts.IgnoreCheckbox
 	if type(raw) == "table" then
@@ -667,7 +687,6 @@ local function getIgnoreConfig(opts)
 	return false, false
 end
 
--- Core WarnUI Modal (theme-synced, fitted Lucide/image icon, nested IgnoreCheckbox row, max 4 buttons)
 local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	opts = type(opts) == "table" and opts or {}
 
@@ -1387,7 +1406,13 @@ function RealmUI.CreateWindow(config)
 		end
 	end
 
+	local targetWidth = DEFAULT_WINDOW_WIDTH
+	local targetHeight = DEFAULT_WINDOW_HEIGHT
+	local Main = nil
+	local resetWindowSize = nil
+
 	local function resetAllPositions(animate)
+		if resetWindowSize then pcall(resetWindowSize, animate) end
 		for _, fn in ipairs(positionResetters) do pcall(fn, animate) end
 	end
 
@@ -1405,10 +1430,7 @@ function RealmUI.CreateWindow(config)
 		end)
 	end)
 
-	local targetWidth = 560
-	local targetHeight = 280
-
-	local Main = Instance.new("Frame")
+	Main = Instance.new("Frame")
 	Main.Name = "Main"
 	Main.AnchorPoint = Vector2.new(0.5, 0.5)
 	Main.Size = UDim2.new(0, 0, 0, 0)
@@ -1428,10 +1450,10 @@ function RealmUI.CreateWindow(config)
 	attachDualMovingBorders(Main, Theme, 2.5)
 	attachThemeDecor(Main, Theme, 2)
 
-	-- Outside bottom-right resize grip (_|), white at 0.6 transparency
+	-- Smooth outside bottom-right resize grip (_|), white at 0.6 transparency
 	local ResizeGrip = Instance.new("TextButton")
 	ResizeGrip.Name = "SR_ResizeGrip"
-	ResizeGrip.Size = UDim2.new(0, 18, 0, 18)
+	ResizeGrip.Size = UDim2.new(0, 20, 0, 20)
 	ResizeGrip.BackgroundTransparency = 1
 	ResizeGrip.AutoButtonColor = false
 	ResizeGrip.Text = ""
@@ -1440,27 +1462,59 @@ function RealmUI.CreateWindow(config)
 	ResizeGrip.Parent = ScreenGui
 
 	local resizeBase = Instance.new("Frame")
-	resizeBase.Size = UDim2.new(1, 0, 0, 2)
-	resizeBase.Position = UDim2.new(0, 0, 1, -2)
+	resizeBase.Size = UDim2.new(1, 0, 0, 2.5)
+	resizeBase.Position = UDim2.new(0, 0, 1, -2.5)
 	resizeBase.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 	resizeBase.BackgroundTransparency = 0.6
 	resizeBase.BorderSizePixel = 0
 	resizeBase.ZIndex = 66
 	resizeBase.Parent = ResizeGrip
+	Instance.new("UICorner", resizeBase).CornerRadius = UDim.new(1, 0)
 
 	local resizeSide = Instance.new("Frame")
-	resizeSide.Size = UDim2.new(0, 2, 1, 0)
-	resizeSide.Position = UDim2.new(1, -2, 0, 0)
+	resizeSide.Size = UDim2.new(0, 2.5, 1, 0)
+	resizeSide.Position = UDim2.new(1, -2.5, 0, 0)
 	resizeSide.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 	resizeSide.BackgroundTransparency = 0.6
 	resizeSide.BorderSizePixel = 0
 	resizeSide.ZIndex = 66
 	resizeSide.Parent = ResizeGrip
+	Instance.new("UICorner", resizeSide).CornerRadius = UDim.new(1, 0)
 
 	local resizing = false
 	local resizeInput = nil
 	local resizeStartPos = Vector2.zero
 	local resizeStartSize = Vector2.new(targetWidth, targetHeight)
+	local desiredSize = Vector2.new(targetWidth, targetHeight)
+
+	local function setGripHover(active)
+		local targetTransp = active and 0.15 or 0.6
+		local info = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		TweenService:Create(resizeBase, info, { BackgroundTransparency = targetTransp }):Play()
+		TweenService:Create(resizeSide, info, { BackgroundTransparency = targetTransp }):Play()
+	end
+
+	resetWindowSize = function(animate)
+		resizing = false
+		resizeInput = nil
+		targetWidth = DEFAULT_WINDOW_WIDTH
+		targetHeight = DEFAULT_WINDOW_HEIGHT
+		desiredSize = Vector2.new(targetWidth, targetHeight)
+		if animate and Main.Visible then
+			TweenService:Create(Main, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+				Size = UDim2.new(0, targetWidth, 0, targetHeight),
+			}):Play()
+		else
+			Main.Size = UDim2.new(0, targetWidth, 0, targetHeight)
+		end
+	end
+
+	ResizeGrip.MouseEnter:Connect(function()
+		if not resizing then setGripHover(true) end
+	end)
+	ResizeGrip.MouseLeave:Connect(function()
+		if not resizing then setGripHover(false) end
+	end)
 
 	ResizeGrip.InputBegan:Connect(function(input)
 		if resizing then return end
@@ -1469,6 +1523,8 @@ function RealmUI.CreateWindow(config)
 			resizeInput = input
 			resizeStartPos = Vector2.new(input.Position.X, input.Position.Y)
 			resizeStartSize = Vector2.new(targetWidth, targetHeight)
+			desiredSize = resizeStartSize
+			setGripHover(true)
 		end
 	end)
 
@@ -1476,9 +1532,10 @@ function RealmUI.CreateWindow(config)
 		if not resizing or input ~= resizeInput then return end
 		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
 			local delta = Vector2.new(input.Position.X, input.Position.Y) - resizeStartPos
-			targetWidth = math.clamp(resizeStartSize.X + delta.X, 420, 960)
-			targetHeight = math.clamp(resizeStartSize.Y + delta.Y, 240, 640)
-			Main.Size = UDim2.new(0, targetWidth, 0, targetHeight)
+			desiredSize = Vector2.new(
+				math.clamp(resizeStartSize.X + delta.X, 420, 960),
+				math.clamp(resizeStartSize.Y + delta.Y, 240, 640)
+			)
 		end
 	end)
 
@@ -1486,16 +1543,26 @@ function RealmUI.CreateWindow(config)
 		if resizing and input == resizeInput then
 			resizing = false
 			resizeInput = nil
+			targetWidth = desiredSize.X
+			targetHeight = desiredSize.Y
+			setGripHover(false)
 		end
 	end)
 
-	RunService.RenderStepped:Connect(function()
+	RunService.RenderStepped:Connect(function(dt)
 		if not ResizeGrip or not ResizeGrip.Parent then return end
-		local show = Main.Visible and Main.AbsoluteSize.X > 120 and Main.AbsoluteSize.Y > 100
+		if resizing then
+			local alpha = math.clamp(dt * 22, 0, 1)
+			targetWidth += (desiredSize.X - targetWidth) * alpha
+			targetHeight += (desiredSize.Y - targetHeight) * alpha
+			Main.Size = UDim2.new(0, targetWidth, 0, targetHeight)
+		end
+
+		local show = Main.Visible and Main.AbsoluteSize.X > 140 and Main.AbsoluteSize.Y > 120
 		ResizeGrip.Visible = show
 		if show then
-			local x = Main.AbsolutePosition.X + Main.AbsoluteSize.X + 2
-			local y = Main.AbsolutePosition.Y + Main.AbsoluteSize.Y - 16
+			local x = Main.AbsolutePosition.X + Main.AbsoluteSize.X - 4
+			local y = Main.AbsolutePosition.Y + Main.AbsoluteSize.Y - 4
 			ResizeGrip.Position = UDim2.fromOffset(x, y)
 		end
 	end)
@@ -1612,6 +1679,7 @@ function RealmUI.CreateWindow(config)
 		BarFill.Size = UDim2.new(0, 0, 1, 0)
 		BarFill.BackgroundColor3 = Theme.Accent
 		BarFill.ZIndex = 104
+		BarTrack.Parent = Container
 		BarFill.Parent = BarTrack
 		Instance.new("UICorner", BarFill).CornerRadius = UDim.new(1, 0)
 
@@ -1797,7 +1865,6 @@ function RealmUI.CreateWindow(config)
 		setMainPos(UDim2.new(0.5, 0, 0.5, 0), animate)
 	end)
 
-	-- Theme-aware X close confirmation modal
 	CloseBtn.MouseButton1Click:Connect(function()
 		playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
 		local desc = windowConfigSaving
@@ -2275,10 +2342,12 @@ function RealmUI.CreateWindow(config)
 	end)
 
 	local OnlineCardLbl, FpsCardLbl, PingCardLbl, PlrCardLbl = nil, nil, nil, nil
+	local PillAvatarImg, PillNameLbl, PillSubLbl, PillTimerLbl = nil, nil, nil, nil
 	local waveBar1, waveBar2, waveBar3 = nil, nil, nil
 	local PingLabel, FpsLabel, PlayersLabel = nil, nil, nil
 	local RadarDot = nil
 	local currentRadarColor = getFpsRadarColor(60)
+	local isPillExpanded = false
 
 	if pillUIWavesEnabled then
 		WavesStatsFrame = Instance.new("TextButton")
@@ -2295,6 +2364,10 @@ function RealmUI.CreateWindow(config)
 		WavesStatsFrame.Parent = ScreenGui
 		local WavesCorner = Instance.new("UICorner", WavesStatsFrame)
 		WavesCorner.CornerRadius = UDim.new(1, 0)
+		local wavesGrad = Instance.new("UIGradient")
+		wavesGrad.Color = ColorSequence.new(Theme.GradA, Theme.GradB)
+		wavesGrad.Rotation = 135
+		wavesGrad.Parent = WavesStatsFrame
 		attachDualMovingBorders(WavesStatsFrame, Theme, 2.2)
 
 		local CollapsedContainer = Instance.new("Frame")
@@ -2370,86 +2443,230 @@ function RealmUI.CreateWindow(config)
 		waveBar1, waveBar2, waveBar3 = makeWaveBar(), makeWaveBar(), makeWaveBar()
 
 		local ExpandedContainer = Instance.new("Frame")
-		ExpandedContainer.Size = UDim2.new(1, 0, 0, 134)
-		ExpandedContainer.Position = UDim2.new(0, 0, 0, 36)
-		ExpandedContainer.BackgroundColor3 = Theme.Rail
+		ExpandedContainer.Size = UDim2.new(1, -16, 0, 186)
+		ExpandedContainer.Position = UDim2.new(0, 8, 0, 38)
+		ExpandedContainer.BackgroundTransparency = 1
 		ExpandedContainer.Visible = false
 		ExpandedContainer.ZIndex = 51
 		ExpandedContainer.Parent = WavesStatsFrame
-		Instance.new("UICorner", ExpandedContainer).CornerRadius = UDim.new(0, 10)
 
 		local execName = getExecutorName()
-		local gameName = "Roblox"
-		pcall(function()
-			local info = MarketplaceService:GetProductInfo(game.PlaceId)
-			if info and info.Name then gameName = info.Name end
+		local gameName = "Roblox Experience"
+		local playingCountText = "—"
+		local sessionStartClock = os.clock()
+
+		local HeaderCard = Instance.new("Frame")
+		HeaderCard.Size = UDim2.new(1, 0, 0, 62)
+		HeaderCard.BackgroundColor3 = Theme.Surface
+		HeaderCard.BackgroundTransparency = 0.25
+		HeaderCard.ZIndex = 52
+		HeaderCard.Parent = ExpandedContainer
+		Instance.new("UICorner", HeaderCard).CornerRadius = UDim.new(0, 12)
+		local hcStroke = Instance.new("UIStroke")
+		hcStroke.Thickness = 1
+		hcStroke.Color = Theme.Border
+		hcStroke.Transparency = 0.82
+		hcStroke.Parent = HeaderCard
+
+		PillAvatarImg = Instance.new("ImageLabel")
+		PillAvatarImg.Size = UDim2.new(0, 44, 0, 44)
+		PillAvatarImg.Position = UDim2.new(0, 9, 0.5, -22)
+		PillAvatarImg.BackgroundColor3 = Theme.SurfaceAlt
+		PillAvatarImg.Image = MUGSHOT_ASSET
+		PillAvatarImg.ZIndex = 53
+		PillAvatarImg.Parent = HeaderCard
+		Instance.new("UICorner", PillAvatarImg).CornerRadius = UDim.new(0, 10)
+
+		PillTimerLbl = Instance.new("TextLabel")
+		PillTimerLbl.Size = UDim2.new(0, 62, 0, 22)
+		PillTimerLbl.Position = UDim2.new(1, -71, 0, 9)
+		PillTimerLbl.BackgroundColor3 = Theme.SurfaceAlt
+		PillTimerLbl.BackgroundTransparency = 0.2
+		PillTimerLbl.Text = "0m 00s"
+		PillTimerLbl.TextColor3 = Theme.Accent
+		PillTimerLbl.TextSize = 9.5
+		PillTimerLbl.Font = Enum.Font.GothamBold
+		PillTimerLbl.ZIndex = 53
+		PillTimerLbl.Parent = HeaderCard
+		Instance.new("UICorner", PillTimerLbl).CornerRadius = UDim.new(0, 7)
+
+		PillNameLbl = Instance.new("TextLabel")
+		PillNameLbl.Size = UDim2.new(1, -134, 0, 16)
+		PillNameLbl.Position = UDim2.new(0, 61, 0, 8)
+		PillNameLbl.BackgroundTransparency = 1
+		PillNameLbl.Text = LocalPlayer.DisplayName
+		PillNameLbl.TextColor3 = Theme.Text
+		PillNameLbl.TextSize = 11.5
+		PillNameLbl.Font = Enum.Font.GothamBold
+		PillNameLbl.TextXAlignment = Enum.TextXAlignment.Left
+		PillNameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+		PillNameLbl.ZIndex = 53
+		PillNameLbl.Parent = HeaderCard
+
+		PillSubLbl = Instance.new("TextLabel")
+		PillSubLbl.Size = UDim2.new(1, -72, 0, 28)
+		PillSubLbl.Position = UDim2.new(0, 61, 0, 25)
+		PillSubLbl.BackgroundTransparency = 1
+		PillSubLbl.Text = "@" .. LocalPlayer.Name .. " · " .. execName .. "\n" .. gameName
+		PillSubLbl.TextColor3 = Theme.Muted
+		PillSubLbl.TextSize = 9
+		PillSubLbl.Font = Enum.Font.GothamMedium
+		PillSubLbl.TextWrapped = true
+		PillSubLbl.TextXAlignment = Enum.TextXAlignment.Left
+		PillSubLbl.TextYAlignment = Enum.TextYAlignment.Top
+		PillSubLbl.ZIndex = 53
+		PillSubLbl.Parent = HeaderCard
+
+		local function refreshPillIdentity()
+			if streamerModeEnabled then
+				PillAvatarImg.Image = MUGSHOT_ASSET
+				PillNameLbl.Text = "Player"
+				PillSubLbl.Text = "@Player · " .. execName .. "\n" .. gameName
+			else
+				PillNameLbl.Text = LocalPlayer.DisplayName
+				PillSubLbl.Text = "@" .. LocalPlayer.Name .. " · " .. execName .. "\n" .. gameName
+				task.spawn(function()
+					pcall(function()
+						if not streamerModeEnabled then
+							PillAvatarImg.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", LocalPlayer.UserId)
+						end
+					end)
+				end)
+			end
+		end
+		refreshPillIdentity()
+
+		task.spawn(function()
+			pcall(function()
+				local info = MarketplaceService:GetProductInfo(game.PlaceId)
+				if info and info.Name then
+					gameName = info.Name
+					refreshPillIdentity()
+				end
+			end)
+			local ok, body = pcall(function()
+				local req = (syn and syn.request) or (http and http.request) or request or http_request
+				if req then
+					local res = req({
+						Url = "https://games.roblox.com/v1/games?universeIds=" .. tostring(game.GameId),
+						Method = "GET",
+					})
+					return res and res.Body
+				end
+				return game:HttpGet("https://games.roblox.com/v1/games?universeIds=" .. tostring(game.GameId))
+			end)
+			if ok and type(body) == "string" then
+				local decoded = HttpService:JSONDecode(body)
+				local entry = decoded and decoded.data and decoded.data[1]
+				if entry and type(entry.playing) == "number" then
+					playingCountText = formatCount(entry.playing)
+				end
+			end
 		end)
 
-		local InfoLbl = Instance.new("TextLabel")
-		InfoLbl.Size = UDim2.new(1, -16, 0, 32)
-		InfoLbl.Position = UDim2.new(0, 8, 0, 6)
-		InfoLbl.BackgroundTransparency = 1
-		InfoLbl.Text = (streamerModeEnabled and "Player" or LocalPlayer.DisplayName) .. " • " .. execName .. "\n" .. gameName
-		InfoLbl.TextColor3 = Theme.Text
-		InfoLbl.TextSize = 9.5
-		InfoLbl.Font = Enum.Font.GothamMedium
-		InfoLbl.TextXAlignment = Enum.TextXAlignment.Left
-		InfoLbl.ZIndex = 52
-		InfoLbl.Parent = ExpandedContainer
+		local GridHolder = Instance.new("Frame")
+		GridHolder.Size = UDim2.new(1, 0, 0, 74)
+		GridHolder.Position = UDim2.new(0, 0, 0, 68)
+		GridHolder.BackgroundTransparency = 1
+		GridHolder.ZIndex = 52
+		GridHolder.Parent = ExpandedContainer
 
-		local function makeCard(posX, posY, text)
-			local c = Instance.new("TextLabel")
-			c.Size = UDim2.new(0.5, -6, 0, 24)
-			c.Position = UDim2.new(posX, posX == 0 and 8 or 2, 0, posY)
-			c.BackgroundColor3 = Theme.Surface
-			c.Text = text
-			c.TextColor3 = Theme.Text
-			c.TextSize = 9
-			c.Font = Enum.Font.GothamBold
-			c.ZIndex = 52
-			c.Parent = ExpandedContainer
-			Instance.new("UICorner", c).CornerRadius = UDim.new(0, 7)
-			return c
+		local function makeStatTile(colIndex, rowIndex, labelText)
+			local tile = Instance.new("Frame")
+			tile.Size = UDim2.new(0.5, -4, 0, 34)
+			tile.Position = UDim2.new(colIndex == 0 and 0 or 0.5, colIndex == 0 and 0 or 4, 0, rowIndex == 0 and 0 or 40)
+			tile.BackgroundColor3 = Theme.Surface
+			tile.BackgroundTransparency = 0.25
+			tile.ZIndex = 53
+			tile.Parent = GridHolder
+			Instance.new("UICorner", tile).CornerRadius = UDim.new(0, 10)
+			local tStroke = Instance.new("UIStroke")
+			tStroke.Thickness = 1
+			tStroke.Color = Theme.Border
+			tStroke.Transparency = 0.85
+			tStroke.Parent = tile
+
+			local lbl = Instance.new("TextLabel")
+			lbl.Size = UDim2.new(1, -18, 1, 0)
+			lbl.Position = UDim2.new(0, 12, 0, 0)
+			lbl.BackgroundTransparency = 1
+			lbl.Text = labelText
+			lbl.TextColor3 = Theme.Text
+			lbl.TextSize = 10
+			lbl.Font = Enum.Font.GothamBold
+			lbl.TextXAlignment = Enum.TextXAlignment.Left
+			lbl.ZIndex = 54
+			lbl.Parent = tile
+			return lbl
 		end
-		FpsCardLbl = makeCard(0, 44, "FPS 60")
-		PingCardLbl = makeCard(0.5, 44, "Ping 0 ms")
-		PlrCardLbl = makeCard(0, 72, "Players 1")
-		OnlineCardLbl = makeCard(0.5, 72, "Active 0")
+
+		FpsCardLbl = makeStatTile(0, 0, "FPS 60")
+		PingCardLbl = makeStatTile(1, 0, "Ping 0 ms")
+		PlrCardLbl = makeStatTile(0, 1, "Players 1")
+		OnlineCardLbl = makeStatTile(1, 1, "Playing —")
 
 		local RestoreBtn = Instance.new("TextButton")
-		RestoreBtn.Size = UDim2.new(1, -16, 0, 24)
-		RestoreBtn.Position = UDim2.new(0, 8, 0, 102)
+		RestoreBtn.Size = UDim2.new(1, 0, 0, 34)
+		RestoreBtn.Position = UDim2.new(0, 0, 0, 148)
 		RestoreBtn.BackgroundColor3 = Theme.SurfaceAlt
-		RestoreBtn.Text = "> Restore Window"
+		RestoreBtn.BackgroundTransparency = 0.15
+		RestoreBtn.Text = ">  Restore Window"
 		RestoreBtn.TextColor3 = Theme.Text
-		RestoreBtn.TextSize = 9.5
+		RestoreBtn.TextSize = 10.5
 		RestoreBtn.Font = Enum.Font.GothamBold
-		RestoreBtn.ZIndex = 52
+		RestoreBtn.ZIndex = 53
 		RestoreBtn.Parent = ExpandedContainer
-		Instance.new("UICorner", RestoreBtn).CornerRadius = UDim.new(0, 7)
+		Instance.new("UICorner", RestoreBtn).CornerRadius = UDim.new(0, 10)
+		local rStroke = Instance.new("UIStroke")
+		rStroke.Thickness = 1
+		rStroke.Color = Theme.Accent
+		rStroke.Transparency = 0.65
+		rStroke.Parent = RestoreBtn
 
-		local expanded = false
 		local function setExpanded(state)
-			expanded = state
-			ExpandedContainer.Visible = expanded
+			isPillExpanded = state
+			ExpandedContainer.Visible = isPillExpanded
 			TweenService:Create(WavesCorner, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-				CornerRadius = expanded and UDim.new(0, 12) or UDim.new(1, 0),
+				CornerRadius = isPillExpanded and UDim.new(0, 16) or UDim.new(1, 0),
 			}):Play()
-			TweenService:Create(WavesStatsFrame, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-				Size = expanded and UDim2.new(0, 256, 0, 174) or UDim2.new(0, 206, 0, 34),
+			TweenService:Create(WavesStatsFrame, TweenInfo.new(0.26, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+				Size = isPillExpanded and UDim2.new(0, 356, 0, 232) or UDim2.new(0, 206, 0, 34),
 			}):Play()
 		end
 
 		local setWavesPos = attachDrag(WavesStatsFrame, { WavesStatsFrame }, { RestoreBtn }, function()
-			setExpanded(not expanded)
+			setExpanded(not isPillExpanded)
 		end)
+
 		RestoreBtn.MouseButton1Click:Connect(function()
+			playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
 			setExpanded(false)
-			resetAllPositions(false)
+			resetAllPositions(true)
 			openWindow()
 		end)
 
-		table.insert(positionResetters, function(animate) setWavesPos(UDim2.new(0.5, -103, 0, 8), animate) end)
+		table.insert(positionResetters, function(animate)
+			setExpanded(false)
+			setWavesPos(UDim2.new(0.5, -103, 0, 8), animate)
+		end)
+
+		local prevStreamerHook = onStreamerStateChanged
+		onStreamerStateChanged = function(enabled)
+			if prevStreamerHook then pcall(prevStreamerHook, enabled) end
+			refreshPillIdentity()
+		end
+
+		task.spawn(function()
+			while WavesStatsFrame and WavesStatsFrame.Parent do
+				if PillTimerLbl then
+					PillTimerLbl.Text = formatElapsed(os.clock() - sessionStartClock)
+				end
+				if OnlineCardLbl then
+					OnlineCardLbl.Text = "Playing " .. playingCountText
+				end
+				task.wait(1)
+			end
+		end)
 	end
 
 	local refreshTopRightMugshot = nil
@@ -2523,7 +2740,9 @@ function RealmUI.CreateWindow(config)
 		table.insert(positionResetters, function(animate) setStatsPos(UDim2.new(1, -248, 0, 8), animate) end)
 	end
 
-	onStreamerStateChanged = function()
+	local prevStreamerHook2 = onStreamerStateChanged
+	onStreamerStateChanged = function(enabled)
+		if prevStreamerHook2 then pcall(prevStreamerHook2, enabled) end
 		if refreshProfileCard then pcall(refreshProfileCard) end
 		if refreshTopRightMugshot then pcall(refreshTopRightMugshot) end
 	end
