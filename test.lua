@@ -1,4 +1,4 @@
---// RealmUI Module (Built-in Admin Panel Config + WarnUI Defaults inside Module, Theme-Synced Pill Card, Shimmer, Search Clear X, Smooth Outside _| Resize Grip)
+--// RealmUI Module (Restored User Profile Card, Full Settings Controls, Top-Right PillUIFPS, Compact Waves Pill, Persistent Admin Panel hiding Owner 8956081384)
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
@@ -7,17 +7,16 @@ local Players = game:GetService("Players")
 local MarketplaceService = game:GetService("MarketplaceService")
 local HttpService = game:GetService("HttpService")
 local Lighting = game:GetService("Lighting")
-local TextChatService = game:GetService("TextChatService")
-local StarterGui = game:GetService("StarterGui")
 
 local LocalPlayer = Players.LocalPlayer
-local TWEEN_INFO = TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-
 local RealmUI = {}
 RealmUI.__index = RealmUI
 
---// Built-in Admin Panel Configuration (lives in module, not Luau loader)
+--// Built-in Admin Panel Configuration
 local ADMIN_OWNER_ID = 8956081384
+local ADMIN_DB_FILE = "SpawnRealmX_AdminUsers.json"
+local SETTINGS_FILE = "SpawnRealmX_Settings.json"
+
 local DEFAULT_ADMIN_CONFIG = {
 	OwnerId = ADMIN_OWNER_ID,
 	KickWarnUI = {
@@ -58,10 +57,8 @@ local LucideIcons = {
 	["mail"] = "rbxassetid://10734884548",
 }
 
-local MUGSHOT_ASSET = "rbxthumb://type=AvatarHeadShot&id=1&w=150&h=150"
 local STUDIO_ICON = "rbxassetid://11570895459"
 local WARN_ICON = "rbxassetid://83610207246939"
-
 local DEFAULT_WINDOW_WIDTH = 560
 local DEFAULT_WINDOW_HEIGHT = 280
 
@@ -146,7 +143,28 @@ local Themes = {
 	},
 }
 
--- Shared in-memory runtime registry for Admin Panel monitoring, sanctions & appeals
+-- Shared runtime bus + persistent disk DB for Admin Panel
+local MemorySettingsCache = {}
+local MemoryConfigCache = {}
+
+local function readJsonFile(path)
+	local raw = nil
+	pcall(function()
+		if isfile and isfile(path) then raw = readfile(path) end
+	end)
+	if raw and #raw > 0 then
+		local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+		if ok and type(decoded) == "table" then return decoded end
+	end
+	return nil
+end
+
+local function writeJsonFile(path, tbl)
+	local ok, encoded = pcall(function() return HttpService:JSONEncode(tbl) end)
+	if not ok or not encoded then return end
+	pcall(function() if writefile then writefile(path, encoded) end end)
+end
+
 local RealmRuntimeBus = _G.__SpawnRealmX_Bus
 if type(RealmRuntimeBus) ~= "table" then
 	RealmRuntimeBus = {
@@ -154,7 +172,6 @@ if type(RealmRuntimeBus) ~= "table" then
 		Executes = {},
 		Banned = {},
 		Appeals = {},
-		Listeners = {},
 		AppealListeners = {},
 		SessionListeners = {},
 		ReloadCallback = nil,
@@ -162,15 +179,57 @@ if type(RealmRuntimeBus) ~= "table" then
 	_G.__SpawnRealmX_Bus = RealmRuntimeBus
 end
 
+local function loadAdminDatabase()
+	local saved = readJsonFile(ADMIN_DB_FILE)
+	if type(saved) == "table" then
+		for uidStr, rec in pairs(saved) do
+			local uid = tonumber(uidStr)
+			if uid and uid ~= ADMIN_OWNER_ID and type(rec) == "table" then
+				RealmRuntimeBus.Executes[uid] = math.max(RealmRuntimeBus.Executes[uid] or 0, tonumber(rec.ScriptExecutes) or 0)
+				if not RealmRuntimeBus.Sessions[uid] then
+					RealmRuntimeBus.Sessions[uid] = {
+						UserId = uid,
+						Name = rec.Name or ("Player" .. uid),
+						DisplayName = rec.DisplayName or rec.Name or ("Player" .. uid),
+						Executor = rec.Executor or "Delta",
+						StartClock = os.clock(),
+						AccumulatedSeconds = tonumber(rec.AccumulatedSeconds) or 0,
+						Active = false,
+						ScriptExecutes = RealmRuntimeBus.Executes[uid],
+						KickHandler = nil,
+						BanHandler = nil,
+						UnbanHandler = nil,
+					}
+				end
+			end
+		end
+	end
+end
+
+local function saveAdminDatabase()
+	local out = {}
+	for uid, s in pairs(RealmRuntimeBus.Sessions) do
+		if uid ~= ADMIN_OWNER_ID then
+			out[tostring(uid)] = {
+				UserId = uid,
+				Name = s.Name,
+				DisplayName = s.DisplayName,
+				Executor = s.Executor,
+				AccumulatedSeconds = s.Active and (s.AccumulatedSeconds + (os.clock() - s.StartClock)) or (s.AccumulatedSeconds or 0),
+				ScriptExecutes = s.ScriptExecutes or 0,
+			}
+		end
+	end
+	writeJsonFile(ADMIN_DB_FILE, out)
+end
+
+loadAdminDatabase()
+
 local function emitBus(list, payload)
 	for _, fn in ipairs(list) do
 		task.spawn(pcall, fn, payload)
 	end
 end
-
-local MemorySettingsCache = {}
-local MemoryConfigCache = {}
-local SETTINGS_FILE = "SpawnRealmX_Settings.json"
 
 local function getConfigFileName()
 	return "SpawnRealmX_Config_" .. tostring(game.PlaceId or 0) .. ".json"
@@ -184,49 +243,40 @@ local function loadSavedSettings()
 		SoundVolume = 0.45,
 		StreamerMode = false,
 	}
-	local raw = nil
-	pcall(function()
-		if isfile and isfile(SETTINGS_FILE) then raw = readfile(SETTINGS_FILE) end
-	end)
-	if not raw and MemorySettingsCache[SETTINGS_FILE] then raw = MemorySettingsCache[SETTINGS_FILE] end
-	if type(raw) == "string" and #raw > 0 then
-		local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
-		if ok and type(decoded) == "table" then
-			for k, v in pairs(decoded) do defaults[k] = v end
-		end
+	local decoded = readJsonFile(SETTINGS_FILE)
+	if not decoded and MemorySettingsCache[SETTINGS_FILE] then
+		local ok, m = pcall(function() return HttpService:JSONDecode(MemorySettingsCache[SETTINGS_FILE]) end)
+		if ok and type(m) == "table" then decoded = m end
+	end
+	if type(decoded) == "table" then
+		for k, v in pairs(decoded) do defaults[k] = v end
 	end
 	return defaults
 end
 
 local function saveSettings(tbl)
-	local encoded = nil
-	pcall(function() encoded = HttpService:JSONEncode(tbl) end)
-	if not encoded then return end
+	local ok, encoded = pcall(function() return HttpService:JSONEncode(tbl) end)
+	if not ok or not encoded then return end
 	MemorySettingsCache[SETTINGS_FILE] = encoded
-	pcall(function() if writefile then writefile(SETTINGS_FILE, encoded) end end)
+	writeJsonFile(SETTINGS_FILE, tbl)
 end
 
 local function loadElementConfigStore()
-	local fileName = getConfigFileName()
-	local raw = nil
-	pcall(function()
-		if isfile and isfile(fileName) then raw = readfile(fileName) end
-	end)
-	if not raw and MemoryConfigCache[fileName] then raw = MemoryConfigCache[fileName] end
-	if type(raw) == "string" and #raw > 0 then
-		local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
-		if ok and type(decoded) == "table" then return decoded end
+	local decoded = readJsonFile(getConfigFileName())
+	if decoded then return decoded end
+	local raw = MemoryConfigCache[getConfigFileName()]
+	if raw then
+		local ok, m = pcall(function() return HttpService:JSONDecode(raw) end)
+		if ok and type(m) == "table" then return m end
 	end
 	return {}
 end
 
 local function saveElementConfigStore(store)
-	local fileName = getConfigFileName()
-	local encoded = nil
-	pcall(function() encoded = HttpService:JSONEncode(store) end)
-	if not encoded then return end
-	MemoryConfigCache[fileName] = encoded
-	pcall(function() if writefile then writefile(fileName, encoded) end end)
+	local ok, encoded = pcall(function() return HttpService:JSONEncode(store) end)
+	if not ok or not encoded then return end
+	MemoryConfigCache[getConfigFileName()] = encoded
+	writeJsonFile(getConfigFileName(), store)
 end
 
 local function getFpsRadarColor(fps)
@@ -352,27 +402,19 @@ local function attachTextShimmer(label, theme)
 end
 
 local function attachDrag(targetObject, handles, ignoreHandles, onTap)
-	local dragging = false
-	local moved = false
-	local activeInput = nil
-	local dragStart = Vector2.zero
-	local startPos = Vector2.zero
-	local activeTween = nil
+	local dragging, moved, activeInput = false, false, nil
+	local dragStart, startPos, activeTween = Vector2.zero, Vector2.zero, nil
 
 	local function insideGui(gui, pos2D)
 		if not gui or not gui.Parent then return false end
 		if gui:IsA("GuiObject") and not gui.Visible then return false end
-		local ap = gui.AbsolutePosition
-		local as = gui.AbsoluteSize
-		return pos2D.X >= ap.X and pos2D.X <= ap.X + as.X
-			and pos2D.Y >= ap.Y and pos2D.Y <= ap.Y + as.Y
+		local ap, as = gui.AbsolutePosition, gui.AbsoluteSize
+		return pos2D.X >= ap.X and pos2D.X <= ap.X + as.X and pos2D.Y >= ap.Y and pos2D.Y <= ap.Y + as.Y
 	end
 
 	local function isIgnored(pos2D)
 		if type(ignoreHandles) ~= "table" then return false end
-		for _, g in ipairs(ignoreHandles) do
-			if insideGui(g, pos2D) then return true end
-		end
+		for _, g in ipairs(ignoreHandles) do if insideGui(g, pos2D) then return true end end
 		return false
 	end
 
@@ -380,9 +422,7 @@ local function attachDrag(targetObject, handles, ignoreHandles, onTap)
 		if not targetObject or not targetObject.Parent or not targetObject.Visible then return false end
 		if isIgnored(pos2D) then return false end
 		if type(handles) == "table" and #handles > 0 then
-			for _, h in ipairs(handles) do
-				if insideGui(h, pos2D) then return true end
-			end
+			for _, h in ipairs(handles) do if insideGui(h, pos2D) then return true end end
 			return false
 		end
 		return insideGui(targetObject, pos2D)
@@ -403,9 +443,7 @@ local function attachDrag(targetObject, handles, ignoreHandles, onTap)
 		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
 		local pos2D = Vector2.new(input.Position.X, input.Position.Y)
 		if not pointInside(pos2D) then return end
-		activeInput = input
-		dragging = true
-		moved = false
+		activeInput, dragging, moved = input, true, false
 		dragStart = pos2D
 		startPos = getCurrentOffsetPos()
 		if activeTween then activeTween:Cancel() end
@@ -414,8 +452,7 @@ local function attachDrag(targetObject, handles, ignoreHandles, onTap)
 	UserInputService.InputChanged:Connect(function(input)
 		if not dragging or input ~= activeInput then return end
 		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
-		local pos2D = Vector2.new(input.Position.X, input.Position.Y)
-		local delta = pos2D - dragStart
+		local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStart
 		if delta.Magnitude > 6 then moved = true end
 		targetObject.Position = UDim2.fromOffset(startPos.X + delta.X, startPos.Y + delta.Y)
 	end)
@@ -423,15 +460,12 @@ local function attachDrag(targetObject, handles, ignoreHandles, onTap)
 	UserInputService.InputEnded:Connect(function(input)
 		if not dragging or input ~= activeInput then return end
 		local wasTap = not moved
-		dragging = false
-		activeInput = nil
+		dragging, activeInput = false, nil
 		if wasTap and onTap then task.defer(onTap) end
 	end)
 
 	return function(newPos, animate)
-		dragging = false
-		activeInput = nil
-		moved = false
+		dragging, activeInput, moved = false, nil, false
 		if activeTween then activeTween:Cancel() end
 		if not targetObject or not targetObject.Parent then return end
 		if animate then
@@ -450,7 +484,6 @@ local function attachDualMovingBorders(target, theme, thickness)
 	strokeA.Color = Color3.fromRGB(255, 255, 255)
 	strokeA.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	strokeA.Parent = target
-
 	local gradA = Instance.new("UIGradient")
 	gradA.Color = ColorSequence.new({
 		ColorSequenceKeypoint.new(0, theme.LineA),
@@ -472,7 +505,6 @@ local function attachDualMovingBorders(target, theme, thickness)
 	strokeB.Color = Color3.fromRGB(255, 255, 255)
 	strokeB.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	strokeB.Parent = target
-
 	local gradB = Instance.new("UIGradient")
 	gradB.Rotation = 180
 	gradB.Color = ColorSequence.new({
@@ -492,26 +524,24 @@ local function attachDualMovingBorders(target, theme, thickness)
 	local rotA, rotB = 0, 180
 	local conn
 	conn = RunService.RenderStepped:Connect(function(dt)
-		local ok = pcall(function()
-			if not target.Parent or not gradA.Parent or not gradB.Parent then error("disposed") end
-			rotA = (rotA + dt * 135) % 360
-			rotB = (rotB - dt * 112) % 360
-			gradA.Rotation = rotA
-			gradB.Rotation = rotB
-		end)
-		if not ok and conn then conn:Disconnect() end
+		if not target.Parent or not gradA.Parent or not gradB.Parent then
+			if conn then conn:Disconnect() end
+			return
+		end
+		rotA = (rotA + dt * 135) % 360
+		rotB = (rotB - dt * 112) % 360
+		gradA.Rotation = rotA
+		gradB.Rotation = rotB
 	end)
 end
 
 local function attachThemeDecor(parentFrame, theme, zIndex)
 	local decor = Instance.new("Frame")
-	decor.Name = "ThemeDecor"
 	decor.Size = UDim2.new(1, 0, 1, 0)
 	decor.BackgroundTransparency = 1
 	decor.ClipsDescendants = true
 	decor.ZIndex = zIndex or 2
 	decor.Parent = parentFrame
-
 	if theme.Style == "Infinity" then
 		local mark = Instance.new("TextLabel")
 		mark.Size = UDim2.new(0, 260, 0, 130)
@@ -527,7 +557,7 @@ local function attachThemeDecor(parentFrame, theme, zIndex)
 		mark.Parent = decor
 	elseif theme.Style == "Christmas" and theme.SnowEnabled then
 		local rng = Random.new()
-		for i = 1, 14 do
+		for _ = 1, 14 do
 			local flake = Instance.new("Frame")
 			local s = rng:NextInteger(2, 4)
 			flake.Size = UDim2.new(0, s, 0, s)
@@ -569,12 +599,12 @@ local function createPillTagUI(parentContainer, tagConfig, theme, onDestroy)
 	lbl.Font = Enum.Font.GothamBold
 	lbl.ZIndex = 9
 	lbl.Parent = tagPill
-	local api = {}
-	function api:Destroy()
-		if tagPill and tagPill.Parent then tagPill:Destroy() end
-		if onDestroy then pcall(onDestroy) end
-	end
-	return api
+	return {
+		Destroy = function()
+			if tagPill and tagPill.Parent then tagPill:Destroy() end
+			if onDestroy then pcall(onDestroy) end
+		end,
+	}
 end
 
 local function getIgnoreConfig(opts)
@@ -603,7 +633,6 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	local hasScrollBody = hasText(opts.ScrollBody)
 
 	local backdrop = Instance.new("TextButton")
-	backdrop.Name = "SR_WarnBackdrop"
 	backdrop.Size = UDim2.new(1, 0, 1, 0)
 	backdrop.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
 	backdrop.BackgroundTransparency = 0.55
@@ -613,7 +642,6 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	backdrop.Parent = parentGui
 
 	local cardHeight = hasScrollBody and 286 or (showIgnoreCheckbox and 242 or 206)
-
 	local card = Instance.new("Frame")
 	card.AnchorPoint = Vector2.new(0.5, 0.5)
 	card.Position = UDim2.new(0.5, 0, 0.5, 0)
@@ -637,7 +665,6 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	iconBox.ZIndex = 142
 	iconBox.Parent = card
 	Instance.new("UICorner", iconBox).CornerRadius = UDim.new(0, 10)
-
 	local iconImg = Instance.new("ImageLabel")
 	iconImg.AnchorPoint = Vector2.new(0.5, 0.5)
 	iconImg.Position = UDim2.new(0.5, 0, 0.5, 0)
@@ -699,7 +726,6 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 		scrollBox.ZIndex = 143
 		scrollBox.Parent = card
 		Instance.new("UICorner", scrollBox).CornerRadius = UDim.new(0, 10)
-
 		local bodyLbl = Instance.new("TextLabel")
 		bodyLbl.Size = UDim2.new(1, -16, 0, 0)
 		bodyLbl.Position = UDim2.new(0, 8, 0, 8)
@@ -726,7 +752,6 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 		checkRow.ZIndex = 145
 		checkRow.Parent = card
 		Instance.new("UICorner", checkRow).CornerRadius = UDim.new(0, 6)
-
 		local checkLbl = Instance.new("TextLabel")
 		checkLbl.Size = UDim2.new(1, -16, 1, 0)
 		checkLbl.Position = UDim2.new(0, 12, 0, 0)
@@ -738,7 +763,6 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 		checkLbl.TextXAlignment = Enum.TextXAlignment.Left
 		checkLbl.ZIndex = 146
 		checkLbl.Parent = checkRow
-
 		checkRow.MouseButton1Click:Connect(function()
 			ignoreChecked = not ignoreChecked
 			checkLbl.Text = (ignoreChecked and "✓  " or "") .. "Ignore Me"
@@ -751,7 +775,6 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	btnHolder.BackgroundTransparency = 1
 	btnHolder.ZIndex = 142
 	btnHolder.Parent = card
-
 	local btnLayout = Instance.new("UIListLayout")
 	btnLayout.FillDirection = Enum.FillDirection.Horizontal
 	btnLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
@@ -956,29 +979,32 @@ function RealmUI.CreateWindow(config)
 
 	local folderParent = getProtectedParent(true)
 
-	-- Register current user session in shared runtime bus
+	-- Register current user in persistent Admin DB (skipping owner 8956081384 from list)
 	local execName = getExecutorName()
 	local myUserId = LocalPlayer and LocalPlayer.UserId or 0
-	RealmRuntimeBus.Executes[myUserId] = (RealmRuntimeBus.Executes[myUserId] or 0) + 1
-	local mySession = RealmRuntimeBus.Sessions[myUserId] or {
-		UserId = myUserId,
-		Name = LocalPlayer and LocalPlayer.Name or "Player",
-		DisplayName = LocalPlayer and LocalPlayer.DisplayName or "Player",
-		Executor = execName,
-		StartClock = os.clock(),
-		AccumulatedSeconds = 0,
-		Active = true,
-		ScriptExecutes = RealmRuntimeBus.Executes[myUserId],
-		KickHandler = nil,
-		BanHandler = nil,
-		UnbanHandler = nil,
-	}
-	mySession.Executor = execName
-	mySession.StartClock = os.clock()
-	mySession.Active = true
-	mySession.ScriptExecutes = RealmRuntimeBus.Executes[myUserId]
-	RealmRuntimeBus.Sessions[myUserId] = mySession
-	emitBus(RealmRuntimeBus.SessionListeners, mySession)
+	if myUserId ~= ADMIN_OWNER_ID then
+		RealmRuntimeBus.Executes[myUserId] = (RealmRuntimeBus.Executes[myUserId] or 0) + 1
+		local mySession = RealmRuntimeBus.Sessions[myUserId] or {
+			UserId = myUserId,
+			Name = LocalPlayer and LocalPlayer.Name or "Player",
+			DisplayName = LocalPlayer and LocalPlayer.DisplayName or "Player",
+			Executor = execName,
+			StartClock = os.clock(),
+			AccumulatedSeconds = 0,
+			Active = true,
+			ScriptExecutes = RealmRuntimeBus.Executes[myUserId],
+		}
+		mySession.Executor = execName
+		mySession.StartClock = os.clock()
+		mySession.Active = true
+		mySession.ScriptExecutes = RealmRuntimeBus.Executes[myUserId]
+		RealmRuntimeBus.Sessions[myUserId] = mySession
+		saveAdminDatabase()
+		emitBus(RealmRuntimeBus.SessionListeners, mySession)
+	end
+
+	local sessionStartClock = os.clock()
+	local sessionActive = true
 
 	local window = {}
 	local searchFilterCallback = nil
@@ -992,6 +1018,17 @@ function RealmUI.CreateWindow(config)
 	local blurStrength = math.clamp(tonumber(savedCfg.BlurSize) or 26, 8, 56)
 	local themeSoundsEnabled = (savedCfg.ThemeSounds ~= false)
 	local lastSoundVolume = math.clamp(tonumber(savedCfg.SoundVolume) or (Theme.SoundVolume or 0.45), 0.05, 1)
+	local streamerModeEnabled = (savedCfg.StreamerMode == true)
+
+	local function persistSettings()
+		saveSettings({
+			FocusedBlur = focusedBlurEnabled,
+			BlurSize = blurStrength,
+			ThemeSounds = themeSoundsEnabled,
+			SoundVolume = lastSoundVolume,
+			StreamerMode = streamerModeEnabled,
+		})
+	end
 
 	local blurEffect = Lighting:FindFirstChild("SR_FocusedBlur")
 	if not blurEffect then
@@ -1020,7 +1057,7 @@ function RealmUI.CreateWindow(config)
 		themeSound.Parent = folderParent
 	end
 
-	local function setThemeSoundActive(active, instant)
+	local function setThemeSoundActive(active)
 		if not themeSound then return end
 		if active and themeSoundsEnabled then
 			themeSound.Volume = lastSoundVolume
@@ -1038,96 +1075,83 @@ function RealmUI.CreateWindow(config)
 	ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 
 	local function destroyAndResetScript(resetSessionTime)
-		mySession.Active = false
-		if resetSessionTime then
-			mySession.AccumulatedSeconds = 0
-			mySession.StartClock = os.clock()
+		sessionActive = false
+		if myUserId ~= ADMIN_OWNER_ID and RealmRuntimeBus.Sessions[myUserId] then
+			local s = RealmRuntimeBus.Sessions[myUserId]
+			s.Active = false
+			if resetSessionTime then
+				s.AccumulatedSeconds = 0
+				s.StartClock = os.clock()
+			else
+				s.AccumulatedSeconds = (s.AccumulatedSeconds or 0) + (os.clock() - s.StartClock)
+			end
+			saveAdminDatabase()
+			emitBus(RealmRuntimeBus.SessionListeners, s)
 		end
-		emitBus(RealmRuntimeBus.SessionListeners, mySession)
 		setFocusedBlur(false, true)
 		if themeSound then pcall(function() themeSound:Stop() end) end
 		pcall(function() folderParent:Destroy() end)
 	end
 
-	-- Kick & Ban enforcement handlers using module defaults
-	mySession.KickHandler = function(kickOpts)
-		kickOpts = type(kickOpts) == "table" and kickOpts or DEFAULT_ADMIN_CONFIG.KickWarnUI
-		createWarnModal(ScreenGui, Theme, soundEnabled, {
-			Title = kickOpts.Title or DEFAULT_ADMIN_CONFIG.KickWarnUI.Title,
-			Subtitle = kickOpts.Subtitle or DEFAULT_ADMIN_CONFIG.KickWarnUI.Subtitle,
-			Description = kickOpts.Description or DEFAULT_ADMIN_CONFIG.KickWarnUI.Description,
-			Icon = WARN_ICON,
-			IconColor = Color3.fromRGB(239, 68, 68),
-			Buttons = {
-				{
-					Text = "Accept",
-					Color = Color3.fromRGB(34, 197, 94),
-					TextColor = Color3.fromRGB(0, 0, 0),
-					Callback = function() destroyAndResetScript(true) end,
+	-- Kick & Ban handlers for non-owner users
+	if myUserId ~= ADMIN_OWNER_ID and RealmRuntimeBus.Sessions[myUserId] then
+		local mySession = RealmRuntimeBus.Sessions[myUserId]
+		mySession.KickHandler = function(kickOpts)
+			kickOpts = type(kickOpts) == "table" and kickOpts or DEFAULT_ADMIN_CONFIG.KickWarnUI
+			createWarnModal(ScreenGui, Theme, soundEnabled, {
+				Title = kickOpts.Title or DEFAULT_ADMIN_CONFIG.KickWarnUI.Title,
+				Subtitle = kickOpts.Subtitle or DEFAULT_ADMIN_CONFIG.KickWarnUI.Subtitle,
+				Description = kickOpts.Description or DEFAULT_ADMIN_CONFIG.KickWarnUI.Description,
+				Icon = WARN_ICON,
+				IconColor = Color3.fromRGB(239, 68, 68),
+				Buttons = {
+					{ Text = "Accept", Color = Color3.fromRGB(34, 197, 94), TextColor = Color3.fromRGB(0, 0, 0), Callback = function() destroyAndResetScript(true) end },
 				},
-			},
-		})
-	end
-
-	mySession.BanHandler = function(banOpts)
-		banOpts = type(banOpts) == "table" and banOpts or DEFAULT_ADMIN_CONFIG.BanWarnUI
-		RealmRuntimeBus.Banned[myUserId] = banOpts
-		createWarnModal(ScreenGui, Theme, soundEnabled, {
-			Title = banOpts.Title or DEFAULT_ADMIN_CONFIG.BanWarnUI.Title,
-			Subtitle = banOpts.Subtitle or DEFAULT_ADMIN_CONFIG.BanWarnUI.Subtitle,
-			Description = banOpts.Description or DEFAULT_ADMIN_CONFIG.BanWarnUI.Description,
-			Icon = WARN_ICON,
-			IconColor = Color3.fromRGB(239, 68, 68),
-			Buttons = {
-				{
-					Text = "Accept",
-					Color = Color3.fromRGB(34, 197, 94),
-					TextColor = Color3.fromRGB(0, 0, 0),
-					Callback = function() destroyAndResetScript(true) end,
+			})
+		end
+		mySession.BanHandler = function(banOpts)
+			banOpts = type(banOpts) == "table" and banOpts or DEFAULT_ADMIN_CONFIG.BanWarnUI
+			RealmRuntimeBus.Banned[myUserId] = banOpts
+			createWarnModal(ScreenGui, Theme, soundEnabled, {
+				Title = banOpts.Title or DEFAULT_ADMIN_CONFIG.BanWarnUI.Title,
+				Subtitle = banOpts.Subtitle or DEFAULT_ADMIN_CONFIG.BanWarnUI.Subtitle,
+				Description = banOpts.Description or DEFAULT_ADMIN_CONFIG.BanWarnUI.Description,
+				Icon = WARN_ICON,
+				IconColor = Color3.fromRGB(239, 68, 68),
+				Buttons = {
+					{ Text = "Accept", Color = Color3.fromRGB(34, 197, 94), TextColor = Color3.fromRGB(0, 0, 0), Callback = function() destroyAndResetScript(true) end },
+					{
+						Text = "Appeal",
+						Color = Color3.fromRGB(239, 68, 68),
+						TextColor = Color3.fromRGB(255, 255, 255),
+						CloseOnClick = false,
+						Callback = function()
+							createAppealInputModal(ScreenGui, Theme, soundEnabled, banOpts.AppealDescription or DEFAULT_ADMIN_CONFIG.BanWarnUI.AppealDescription, function(msg)
+								local appealRecord = {
+									Id = HttpService:GenerateGUID(false),
+									UserId = myUserId,
+									Name = LocalPlayer.Name,
+									DisplayName = LocalPlayer.DisplayName,
+									Executor = execName,
+									Message = msg,
+								}
+								table.insert(RealmRuntimeBus.Appeals, 1, appealRecord)
+								emitBus(RealmRuntimeBus.AppealListeners, appealRecord)
+								createWarnModal(ScreenGui, Theme, soundEnabled, {
+									Title = "Appeal Sent",
+									Subtitle = "DELIVERED",
+									Description = "The message has been sent to the owner.",
+									Icon = WARN_ICON,
+									IconColor = Color3.fromRGB(34, 197, 94),
+									Buttons = { { Text = "OK", Color = Color3.fromRGB(34, 197, 94), TextColor = Color3.fromRGB(0, 0, 0), Callback = function() destroyAndResetScript(true) end } },
+								})
+							end)
+						end,
+					},
 				},
-				{
-					Text = "Appeal",
-					Color = Color3.fromRGB(239, 68, 68),
-					TextColor = Color3.fromRGB(255, 255, 255),
-					CloseOnClick = false,
-					Callback = function()
-						createAppealInputModal(ScreenGui, Theme, soundEnabled, banOpts.AppealDescription or DEFAULT_ADMIN_CONFIG.BanWarnUI.AppealDescription, function(msg)
-							local appealRecord = {
-								Id = HttpService:GenerateGUID(false),
-								UserId = myUserId,
-								Name = LocalPlayer.Name,
-								DisplayName = LocalPlayer.DisplayName,
-								Executor = execName,
-								Message = msg,
-								Status = "Pending",
-							}
-							table.insert(RealmRuntimeBus.Appeals, 1, appealRecord)
-							emitBus(RealmRuntimeBus.AppealListeners, appealRecord)
-
-							createWarnModal(ScreenGui, Theme, soundEnabled, {
-								Title = "Appeal Sent",
-								Subtitle = "DELIVERED",
-								Description = "The message has been sent to the owner.",
-								Icon = WARN_ICON,
-								IconColor = Color3.fromRGB(34, 197, 94),
-								Buttons = {
-									{
-										Text = "OK",
-										Color = Color3.fromRGB(34, 197, 94),
-										TextColor = Color3.fromRGB(0, 0, 0),
-										Callback = function() destroyAndResetScript(true) end,
-									},
-								},
-							})
-						end)
-					end,
-				},
-			},
-		})
-	end
-
-	mySession.UnbanHandler = function()
-		RealmRuntimeBus.Banned[myUserId] = nil
+			})
+		end
+		mySession.UnbanHandler = function() RealmRuntimeBus.Banned[myUserId] = nil end
 	end
 
 	RealmRuntimeBus.ReloadCallback = function()
@@ -1159,7 +1183,6 @@ function RealmUI.CreateWindow(config)
 
 	-- Outside bottom-right resize grip (_|)
 	local ResizeGrip = Instance.new("TextButton")
-	ResizeGrip.Name = "SR_ResizeGrip"
 	ResizeGrip.Size = UDim2.new(0, 20, 0, 20)
 	ResizeGrip.BackgroundTransparency = 1
 	ResizeGrip.AutoButtonColor = false
@@ -1167,34 +1190,29 @@ function RealmUI.CreateWindow(config)
 	ResizeGrip.Visible = false
 	ResizeGrip.ZIndex = 65
 	ResizeGrip.Parent = ScreenGui
+	local rBase = Instance.new("Frame")
+	rBase.Size = UDim2.new(1, 0, 0, 2.5)
+	rBase.Position = UDim2.new(0, 0, 1, -2.5)
+	rBase.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	rBase.BackgroundTransparency = 0.6
+	rBase.BorderSizePixel = 0
+	rBase.Parent = ResizeGrip
+	local rSide = Instance.new("Frame")
+	rSide.Size = UDim2.new(0, 2.5, 1, 0)
+	rSide.Position = UDim2.new(1, -2.5, 0, 0)
+	rSide.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	rSide.BackgroundTransparency = 0.6
+	rSide.BorderSizePixel = 0
+	rSide.Parent = ResizeGrip
 
-	local resizeBase = Instance.new("Frame")
-	resizeBase.Size = UDim2.new(1, 0, 0, 2.5)
-	resizeBase.Position = UDim2.new(0, 0, 1, -2.5)
-	resizeBase.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	resizeBase.BackgroundTransparency = 0.6
-	resizeBase.BorderSizePixel = 0
-	resizeBase.Parent = ResizeGrip
-
-	local resizeSide = Instance.new("Frame")
-	resizeSide.Size = UDim2.new(0, 2.5, 1, 0)
-	resizeSide.Position = UDim2.new(1, -2.5, 0, 0)
-	resizeSide.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	resizeSide.BackgroundTransparency = 0.6
-	resizeSide.BorderSizePixel = 0
-	resizeSide.Parent = ResizeGrip
-
-	local resizing = false
-	local resizeInput = nil
+	local resizing, resizeInput = false, nil
 	local resizeStartPos = Vector2.zero
 	local resizeStartSize = Vector2.new(targetWidth, targetHeight)
 	local desiredSize = Vector2.new(targetWidth, targetHeight)
 
 	local function resetWindowSize(animate)
-		resizing = false
-		resizeInput = nil
-		targetWidth = DEFAULT_WINDOW_WIDTH
-		targetHeight = DEFAULT_WINDOW_HEIGHT
+		resizing, resizeInput = false, nil
+		targetWidth, targetHeight = DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT
 		desiredSize = Vector2.new(targetWidth, targetHeight)
 		if animate and Main.Visible then
 			TweenService:Create(Main, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = UDim2.new(0, targetWidth, 0, targetHeight) }):Play()
@@ -1205,8 +1223,7 @@ function RealmUI.CreateWindow(config)
 
 	ResizeGrip.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			resizing = true
-			resizeInput = input
+			resizing, resizeInput = true, input
 			resizeStartPos = Vector2.new(input.Position.X, input.Position.Y)
 			resizeStartSize = Vector2.new(targetWidth, targetHeight)
 			desiredSize = resizeStartSize
@@ -1220,8 +1237,7 @@ function RealmUI.CreateWindow(config)
 	end)
 	UserInputService.InputEnded:Connect(function(input)
 		if resizing and input == resizeInput then
-			resizing = false
-			resizeInput = nil
+			resizing, resizeInput = false, nil
 			targetWidth, targetHeight = desiredSize.X, desiredSize.Y
 		end
 	end)
@@ -1261,7 +1277,7 @@ function RealmUI.CreateWindow(config)
 		Main.Size = UDim2.new(0, 0, 0, 0)
 		TweenService:Create(Main, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Size = UDim2.new(0, targetWidth, 0, targetHeight) }):Play()
 		setFocusedBlur(true, false)
-		setThemeSoundActive(true, false)
+		setThemeSoundActive(true)
 	end
 
 	local setTogglePos = attachDrag(ToggleBtnOuter, { ToggleBtnOuter, ToggleIcon }, nil, openWindow)
@@ -1301,6 +1317,15 @@ function RealmUI.CreateWindow(config)
 	Topbar.ZIndex = 5
 	Topbar.Parent = Rail
 	Instance.new("UICorner", Topbar).CornerRadius = UDim.new(0, 10)
+
+	local HubIcon = Instance.new("ImageLabel")
+	HubIcon.Size = UDim2.new(0, 20, 0, 20)
+	HubIcon.Position = UDim2.new(0, 9, 0.5, -10)
+	HubIcon.BackgroundTransparency = 1
+	HubIcon.Image = currentIconAsset
+	HubIcon.ImageColor3 = Theme.IconTint
+	HubIcon.ZIndex = 6
+	HubIcon.Parent = Topbar
 
 	local TitleLabel = Instance.new("TextLabel")
 	TitleLabel.Size = UDim2.new(1, -40, 0, 18)
@@ -1381,7 +1406,6 @@ function RealmUI.CreateWindow(config)
 	SettingsBtn.Parent = HeaderStrip
 	Instance.new("UICorner", SettingsBtn).CornerRadius = UDim.new(0, 6)
 
-	-- Admin Panel icon button (ONLY visible to UserId 8956081384, left of Settings)
 	local AdminBtn = Instance.new("ImageButton")
 	AdminBtn.Size = UDim2.new(0, 22, 0, 22)
 	AdminBtn.Position = UDim2.new(1, -112, 0.5, -11)
@@ -1402,7 +1426,7 @@ function RealmUI.CreateWindow(config)
 		createWarnModal(ScreenGui, Theme, soundEnabled, {
 			Title = "Unload " .. titleText .. "?",
 			Subtitle = "ACTION CONFIRMATION",
-			Description = "Are you sure you want to unload " .. titleText .. "? Active session time will reset.",
+			Description = "Are you sure you want to unload " .. titleText .. "?",
 			Icon = WARN_ICON,
 			IconColor = Theme.Accent,
 			Buttons = {
@@ -1415,7 +1439,7 @@ function RealmUI.CreateWindow(config)
 	MinBtn.MouseButton1Click:Connect(function()
 		playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
 		setFocusedBlur(false, false)
-		setThemeSoundActive(false, false)
+		setThemeSoundActive(false)
 		local tw = TweenService:Create(Main, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Size = UDim2.new(0, 0, 0, 0) })
 		tw:Play()
 		tw.Completed:Wait()
@@ -1423,7 +1447,7 @@ function RealmUI.CreateWindow(config)
 		ToggleBtnOuter.Visible = true
 	end)
 
-	-- Search Bar with right-side X clear button
+	-- Search Bar with X clear button
 	local railTop = (subText and 58 or 48)
 	if searchBarEnabled then
 		local SearchContainer = Instance.new("Frame")
@@ -1467,7 +1491,6 @@ function RealmUI.CreateWindow(config)
 			ClearSearchBtn.Visible = false
 			if searchFilterCallback then pcall(searchFilterCallback, "") end
 		end)
-
 		SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
 			local q = SearchBox.Text
 			ClearSearchBtn.Visible = (#q > 0)
@@ -1476,9 +1499,10 @@ function RealmUI.CreateWindow(config)
 		railTop += 32
 	end
 
+	-- RESTORED: User Profile Card at the bottom of the left Rail
 	local hasUserCard = (userConfig and userConfig.Enabled ~= false)
 	local TabContainer = Instance.new("ScrollingFrame")
-	TabContainer.Size = UDim2.new(1, -12, 1, -(railTop + (hasUserCard and 60 or 8)))
+	TabContainer.Size = UDim2.new(1, -12, 1, -(railTop + (hasUserCard and 56 or 8)))
 	TabContainer.Position = UDim2.new(0, 6, 0, railTop)
 	TabContainer.BackgroundTransparency = 1
 	TabContainer.ScrollBarThickness = 2
@@ -1490,6 +1514,61 @@ function RealmUI.CreateWindow(config)
 	TabList.Padding = UDim.new(0, 5)
 	TabList.SortOrder = Enum.SortOrder.LayoutOrder
 	TabList.Parent = TabContainer
+
+	local UserCardNameLbl, UserCardSubLbl, UserCardAvatar = nil, nil, nil
+	if hasUserCard then
+		local UserCard = Instance.new("Frame")
+		UserCard.Name = "UserProfileCard"
+		UserCard.Size = UDim2.new(1, -12, 0, 44)
+		UserCard.Position = UDim2.new(0, 6, 1, -50)
+		UserCard.BackgroundColor3 = Theme.Surface
+		UserCard.BackgroundTransparency = 0.2
+		UserCard.ZIndex = 6
+		UserCard.Parent = Rail
+		Instance.new("UICorner", UserCard).CornerRadius = UDim.new(0, 10)
+		local ucStroke = Instance.new("UIStroke")
+		ucStroke.Thickness = 1
+		ucStroke.Color = Theme.Border
+		ucStroke.Transparency = 0.78
+		ucStroke.Parent = UserCard
+
+		UserCardAvatar = Instance.new("ImageLabel")
+		UserCardAvatar.Size = UDim2.new(0, 30, 0, 30)
+		UserCardAvatar.Position = UDim2.new(0, 7, 0.5, -15)
+		UserCardAvatar.BackgroundColor3 = Theme.SurfaceAlt
+		UserCardAvatar.Image = streamerModeEnabled
+			and LucideIcons.user
+			or string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", myUserId)
+		UserCardAvatar.ZIndex = 7
+		UserCardAvatar.Parent = UserCard
+		Instance.new("UICorner", UserCardAvatar).CornerRadius = UDim.new(1, 0)
+
+		UserCardNameLbl = Instance.new("TextLabel")
+		UserCardNameLbl.Size = UDim2.new(1, -48, 0, 15)
+		UserCardNameLbl.Position = UDim2.new(0, 42, 0, 8)
+		UserCardNameLbl.BackgroundTransparency = 1
+		UserCardNameLbl.Text = streamerModeEnabled and "Hidden User" or (LocalPlayer and LocalPlayer.DisplayName or "User")
+		UserCardNameLbl.TextColor3 = Theme.Text
+		UserCardNameLbl.TextSize = 10
+		UserCardNameLbl.Font = Enum.Font.GothamBold
+		UserCardNameLbl.TextXAlignment = Enum.TextXAlignment.Left
+		UserCardNameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+		UserCardNameLbl.ZIndex = 7
+		UserCardNameLbl.Parent = UserCard
+
+		UserCardSubLbl = Instance.new("TextLabel")
+		UserCardSubLbl.Size = UDim2.new(1, -48, 0, 13)
+		UserCardSubLbl.Position = UDim2.new(0, 42, 0, 23)
+		UserCardSubLbl.BackgroundTransparency = 1
+		UserCardSubLbl.Text = streamerModeEnabled and "@streamer" or ("@" .. (LocalPlayer and LocalPlayer.Name or "player"))
+		UserCardSubLbl.TextColor3 = Theme.Muted
+		UserCardSubLbl.TextSize = 8.5
+		UserCardSubLbl.Font = Enum.Font.Gotham
+		UserCardSubLbl.TextXAlignment = Enum.TextXAlignment.Left
+		UserCardSubLbl.TextTruncate = Enum.TextTruncate.AtEnd
+		UserCardSubLbl.ZIndex = 7
+		UserCardSubLbl.Parent = UserCard
+	end
 
 	local PagesHolder = Instance.new("Frame")
 	PagesHolder.Size = UDim2.new(1, -174, 1, -64)
@@ -1507,7 +1586,7 @@ function RealmUI.CreateWindow(config)
 	TabsView.ZIndex = 5
 	TabsView.Parent = PagesHolder
 
-	-- Settings View (no back arrow, no "(Auto-Saved)", includes Reload Script)
+	-- RESTORED: Full Settings View (Icon + "Settings" only, no back arrow, no "(Auto-Saved)")
 	local SettingsView = Instance.new("ScrollingFrame")
 	SettingsView.Size = UDim2.new(1, 0, 1, 0)
 	SettingsView.BackgroundTransparency = 1
@@ -1518,9 +1597,17 @@ function RealmUI.CreateWindow(config)
 	SettingsView.ZIndex = 5
 	SettingsView.Parent = PagesHolder
 
+	local SettingsList = Instance.new("UIListLayout")
+	SettingsList.Padding = UDim.new(0, 6)
+	SettingsList.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	SettingsList.Parent = SettingsView
+	local SettingsPad = Instance.new("UIPadding")
+	SettingsPad.PaddingTop = UDim.new(0, 6)
+	SettingsPad.PaddingBottom = UDim.new(0, 10)
+	SettingsPad.Parent = SettingsView
+
 	local SettingsHeader = Instance.new("Frame")
 	SettingsHeader.Size = UDim2.new(1, -16, 0, 34)
-	SettingsHeader.Position = UDim2.new(0, 8, 0, 6)
 	SettingsHeader.BackgroundColor3 = Theme.Surface
 	SettingsHeader.ZIndex = 6
 	SettingsHeader.Parent = SettingsView
@@ -1548,23 +1635,95 @@ function RealmUI.CreateWindow(config)
 	SettingsTitle.Parent = SettingsHeader
 	attachTextShimmer(SettingsTitle, Theme)
 
-	local ReloadScriptBtn = Instance.new("TextButton")
-	ReloadScriptBtn.Size = UDim2.new(1, -16, 0, 30)
-	ReloadScriptBtn.Position = UDim2.new(0, 8, 0, 48)
-	ReloadScriptBtn.BackgroundColor3 = Theme.SurfaceAlt
-	ReloadScriptBtn.Text = "Reload Script"
-	ReloadScriptBtn.TextColor3 = Theme.Accent
-	ReloadScriptBtn.TextSize = 11
-	ReloadScriptBtn.Font = Enum.Font.GothamBold
-	ReloadScriptBtn.ZIndex = 7
-	ReloadScriptBtn.Parent = SettingsView
-	Instance.new("UICorner", ReloadScriptBtn).CornerRadius = UDim.new(0, 9)
-	ReloadScriptBtn.MouseButton1Click:Connect(function()
-		playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
+	local function makeSettingsToggle(labelText, initialState, onToggle)
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, -16, 0, 32)
+		row.BackgroundColor3 = Theme.Surface
+		row.ZIndex = 6
+		row.Parent = SettingsView
+		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.new(1, -60, 1, 0)
+		lbl.Position = UDim2.new(0, 12, 0, 0)
+		lbl.BackgroundTransparency = 1
+		lbl.Text = labelText
+		lbl.TextColor3 = Theme.Text
+		lbl.TextSize = 10.5
+		lbl.Font = Enum.Font.GothamMedium
+		lbl.TextXAlignment = Enum.TextXAlignment.Left
+		lbl.ZIndex = 7
+		lbl.Parent = row
+		local track = Instance.new("TextButton")
+		track.Size = UDim2.new(0, 36, 0, 18)
+		track.Position = UDim2.new(1, -46, 0.5, -9)
+		track.BackgroundColor3 = initialState and Theme.ToggleOn or Theme.ToggleOff
+		track.Text = ""
+		track.AutoButtonColor = false
+		track.ZIndex = 7
+		track.Parent = row
+		Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+		local thumb = Instance.new("Frame")
+		thumb.Size = UDim2.new(0, 14, 0, 14)
+		thumb.Position = initialState and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
+		thumb.BackgroundColor3 = initialState and Theme.ToggleThumbOn or Theme.Text
+		thumb.ZIndex = 8
+		thumb.Parent = track
+		Instance.new("UICorner", thumb).CornerRadius = UDim.new(1, 0)
+		local state = initialState
+		track.MouseButton1Click:Connect(function()
+			state = not state
+			playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
+			TweenService:Create(track, TweenInfo.new(0.16), { BackgroundColor3 = state and Theme.ToggleOn or Theme.ToggleOff }):Play()
+			TweenService:Create(thumb, TweenInfo.new(0.16), {
+				Position = state and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7),
+				BackgroundColor3 = state and Theme.ToggleThumbOn or Theme.Text,
+			}):Play()
+			if onToggle then pcall(onToggle, state) end
+		end)
+	end
+
+	local function makeSettingsButton(labelText, colorTint, callback)
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(1, -16, 0, 30)
+		btn.BackgroundColor3 = Theme.SurfaceAlt
+		btn.Text = labelText
+		btn.TextColor3 = colorTint or Theme.Text
+		btn.TextSize = 11
+		btn.Font = Enum.Font.GothamBold
+		btn.ZIndex = 7
+		btn.Parent = SettingsView
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 9)
+		btn.MouseButton1Click:Connect(function()
+			playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
+			if callback then pcall(callback) end
+		end)
+	end
+
+	makeSettingsToggle("Focused Blur", focusedBlurEnabled, function(v)
+		focusedBlurEnabled = v
+		persistSettings()
+		setFocusedBlur(Main.Visible, false)
+	end)
+	makeSettingsToggle("Theme Sounds", themeSoundsEnabled, function(v)
+		themeSoundsEnabled = v
+		persistSettings()
+		setThemeSoundActive(Main.Visible)
+	end)
+	makeSettingsToggle("Streamer Mode", streamerModeEnabled, function(v)
+		streamerModeEnabled = v
+		persistSettings()
+		if UserCardNameLbl then UserCardNameLbl.Text = v and "Hidden User" or (LocalPlayer and LocalPlayer.DisplayName or "User") end
+		if UserCardSubLbl then UserCardSubLbl.Text = v and "@streamer" or ("@" .. (LocalPlayer and LocalPlayer.Name or "player")) end
+		if UserCardAvatar then UserCardAvatar.Image = v and LucideIcons.user or string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", myUserId) end
+	end)
+	makeSettingsButton("Reset UI Positions", Theme.Text, function()
+		resetAllPositions(true)
+	end)
+	makeSettingsButton("Reload Script", Theme.Accent, function()
 		if RealmRuntimeBus.ReloadCallback then task.spawn(RealmRuntimeBus.ReloadCallback) end
 	end)
 
-	-- Admin Panel View (built-in module config, owner-only, theme-synced)
+	-- Admin Panel View (persistent players, owner 8956081384 excluded from list)
 	local AdminView = Instance.new("Frame")
 	AdminView.Size = UDim2.new(1, 0, 1, 0)
 	AdminView.BackgroundTransparency = 1
@@ -1669,7 +1828,6 @@ function RealmUI.CreateWindow(config)
 	AdminListScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 	AdminListScroll.ZIndex = 6
 	AdminListScroll.Parent = AdminView
-
 	local AdminGrid = Instance.new("UIGridLayout")
 	AdminGrid.CellSize = UDim2.new(0, 174, 0, 152)
 	AdminGrid.CellPadding = UDim2.new(0, 8, 0, 8)
@@ -1689,9 +1847,7 @@ function RealmUI.CreateWindow(config)
 	AppealsLayout.Padding = UDim.new(0, 8)
 	AppealsLayout.Parent = AppealsScroll
 
-	local selectedIds = {}
-	local selectionMode = false
-	local viewingAppeals = false
+	local selectedIds, selectionMode, viewingAppeals = {}, false, false
 
 	local function refreshMsgBadge()
 		local count = #RealmRuntimeBus.Appeals
@@ -1704,9 +1860,10 @@ function RealmUI.CreateWindow(config)
 			if c:IsA("Frame") then c:Destroy() end
 		end
 		local sessions = {}
-		for _, s in pairs(RealmRuntimeBus.Sessions) do table.insert(sessions, s) end
-		local total = #sessions
-		local selCount = 0
+		for uid, s in pairs(RealmRuntimeBus.Sessions) do
+			if uid ~= ADMIN_OWNER_ID then table.insert(sessions, s) end
+		end
+		local total, selCount = #sessions, 0
 		for _, s in ipairs(sessions) do
 			if selectedIds[s.UserId] then selCount += 1 end
 		end
@@ -1776,7 +1933,7 @@ function RealmUI.CreateWindow(config)
 			execPill.Parent = card
 			Instance.new("UICorner", execPill).CornerRadius = UDim.new(0, 6)
 
-			local elapsed = s.Active and (s.AccumulatedSeconds + (os.clock() - s.StartClock)) or 0
+			local elapsed = s.Active and ((s.AccumulatedSeconds or 0) + (os.clock() - s.StartClock)) or (s.AccumulatedSeconds or 0)
 			local infoLbl = Instance.new("TextLabel")
 			infoLbl.Size = UDim2.new(1, -16, 0, 52)
 			infoLbl.Position = UDim2.new(0, 8, 0, 48)
@@ -1820,7 +1977,6 @@ function RealmUI.CreateWindow(config)
 			tapHit.Text = ""
 			tapHit.ZIndex = 8
 			tapHit.Parent = card
-
 			local holdStart = 0
 			tapHit.InputBegan:Connect(function(inp)
 				if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
@@ -1857,45 +2013,30 @@ function RealmUI.CreateWindow(config)
 			end)
 
 			kickBtn.MouseButton1Click:Connect(function()
-				local kickCfg = DEFAULT_ADMIN_CONFIG.KickWarnUI
+				local kCfg = DEFAULT_ADMIN_CONFIG.KickWarnUI
 				createWarnModal(ScreenGui, Theme, soundEnabled, {
-					Title = kickCfg.Title,
-					Subtitle = kickCfg.Subtitle,
-					Description = kickCfg.Description,
+					Title = kCfg.Title,
+					Subtitle = kCfg.Subtitle,
+					Description = kCfg.Description,
 					Icon = WARN_ICON,
 					IconColor = Theme.Accent,
 					Buttons = {
 						{ Text = "Cancel", Color = Theme.SurfaceAlt, TextColor = Theme.Text },
-						{
-							Text = "Confirm Kick",
-							Color = Color3.fromRGB(239, 68, 68),
-							TextColor = Color3.fromRGB(255, 255, 255),
-							Callback = function()
-								if s.KickHandler then pcall(s.KickHandler, kickCfg) end
-							end,
-						},
+						{ Text = "Confirm Kick", Color = Color3.fromRGB(239, 68, 68), TextColor = Color3.fromRGB(255, 255, 255), Callback = function() if s.KickHandler then pcall(s.KickHandler, kCfg) end end },
 					},
 				})
 			end)
-
 			banBtn.MouseButton1Click:Connect(function()
-				local banCfg = DEFAULT_ADMIN_CONFIG.BanWarnUI
+				local bCfg = DEFAULT_ADMIN_CONFIG.BanWarnUI
 				createWarnModal(ScreenGui, Theme, soundEnabled, {
-					Title = banCfg.Title,
-					Subtitle = banCfg.Subtitle,
-					Description = banCfg.Description,
+					Title = bCfg.Title,
+					Subtitle = bCfg.Subtitle,
+					Description = bCfg.Description,
 					Icon = WARN_ICON,
-					IconColor = Color3.fromRGB(239, 68, 68),
+					IconColor = Theme.Accent,
 					Buttons = {
 						{ Text = "Cancel", Color = Theme.SurfaceAlt, TextColor = Theme.Text },
-						{
-							Text = "Confirm Ban",
-							Color = Color3.fromRGB(239, 68, 68),
-							TextColor = Color3.fromRGB(255, 255, 255),
-							Callback = function()
-								if s.BanHandler then pcall(s.BanHandler, banCfg) end
-							end,
-						},
+						{ Text = "Confirm Ban", Color = Color3.fromRGB(239, 68, 68), TextColor = Color3.fromRGB(255, 255, 255), Callback = function() if s.BanHandler then pcall(s.BanHandler, bCfg) end end },
 					},
 				})
 			end)
@@ -1905,11 +2046,13 @@ function RealmUI.CreateWindow(config)
 	SelectAllBox.MouseButton1Click:Connect(function()
 		local allSelected = true
 		for uid in pairs(RealmRuntimeBus.Sessions) do
-			if not selectedIds[uid] then allSelected = false break end
+			if uid ~= ADMIN_OWNER_ID and not selectedIds[uid] then allSelected = false break end
 		end
 		table.clear(selectedIds)
 		if not allSelected then
-			for uid in pairs(RealmRuntimeBus.Sessions) do selectedIds[uid] = true end
+			for uid in pairs(RealmRuntimeBus.Sessions) do
+				if uid ~= ADMIN_OWNER_ID then selectedIds[uid] = true end
+			end
 		end
 		rebuildAdminCards()
 	end)
@@ -1966,7 +2109,6 @@ function RealmUI.CreateWindow(config)
 			rect.ZIndex = 7
 			rect.Parent = AppealsScroll
 			Instance.new("UICorner", rect).CornerRadius = UDim.new(0, 12)
-
 			local mug = Instance.new("ImageLabel")
 			mug.Size = UDim2.new(0, 40, 0, 40)
 			mug.Position = UDim2.new(0, 10, 0, 10)
@@ -1975,7 +2117,6 @@ function RealmUI.CreateWindow(config)
 			mug.ZIndex = 8
 			mug.Parent = rect
 			Instance.new("UICorner", mug).CornerRadius = UDim.new(0, 8)
-
 			local nick = Instance.new("TextLabel")
 			nick.Size = UDim2.new(0.45, 0, 0, 16)
 			nick.Position = UDim2.new(0, 58, 0, 10)
@@ -1987,7 +2128,6 @@ function RealmUI.CreateWindow(config)
 			nick.TextXAlignment = Enum.TextXAlignment.Left
 			nick.ZIndex = 8
 			nick.Parent = rect
-
 			local sub = Instance.new("TextLabel")
 			sub.Size = UDim2.new(0.45, 0, 0, 14)
 			sub.Position = UDim2.new(0, 58, 0, 26)
@@ -1999,7 +2139,6 @@ function RealmUI.CreateWindow(config)
 			sub.TextXAlignment = Enum.TextXAlignment.Left
 			sub.ZIndex = 8
 			sub.Parent = rect
-
 			local preview = Instance.new("TextLabel")
 			preview.Size = UDim2.new(0.35, -12, 0, 44)
 			preview.Position = UDim2.new(0.55, 0, 0, 10)
@@ -2012,7 +2151,6 @@ function RealmUI.CreateWindow(config)
 			preview.TextXAlignment = Enum.TextXAlignment.Left
 			preview.ZIndex = 8
 			preview.Parent = rect
-
 			local ignoreBtn = Instance.new("TextButton")
 			ignoreBtn.Size = UDim2.new(0, 58, 0, 22)
 			ignoreBtn.Position = UDim2.new(1, -128, 1, -28)
@@ -2024,7 +2162,6 @@ function RealmUI.CreateWindow(config)
 			ignoreBtn.ZIndex = 10
 			ignoreBtn.Parent = rect
 			Instance.new("UICorner", ignoreBtn).CornerRadius = UDim.new(0, 6)
-
 			local unbanBtn = Instance.new("TextButton")
 			unbanBtn.Size = UDim2.new(0, 58, 0, 22)
 			unbanBtn.Position = UDim2.new(1, -66, 1, -28)
@@ -2036,7 +2173,6 @@ function RealmUI.CreateWindow(config)
 			unbanBtn.ZIndex = 10
 			unbanBtn.Parent = rect
 			Instance.new("UICorner", unbanBtn).CornerRadius = UDim.new(0, 6)
-
 			ignoreBtn.MouseButton1Click:Connect(function()
 				table.remove(RealmRuntimeBus.Appeals, idx)
 				refreshMsgBadge()
@@ -2050,7 +2186,6 @@ function RealmUI.CreateWindow(config)
 				refreshMsgBadge()
 				rebuildAppeals()
 			end)
-
 			local openFull = Instance.new("TextButton")
 			openFull.Size = UDim2.new(1, -140, 1, 0)
 			openFull.BackgroundTransparency = 1
@@ -2088,10 +2223,7 @@ function RealmUI.CreateWindow(config)
 	end)
 	refreshMsgBadge()
 
-	local activeView = "tabs"
-	local previousView = "tabs"
-	local savedSearchText = ""
-
+	local activeView, previousView, savedSearchText = "tabs", "tabs", ""
 	local function showView(target)
 		if target == activeView then return end
 		if target == "settings" then
@@ -2122,14 +2254,58 @@ function RealmUI.CreateWindow(config)
 			showView("settings")
 		end
 	end)
-
 	AdminBtn.MouseButton1Click:Connect(function()
 		if not isAdminUser then return end
 		playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
 		showView(activeView == "admin" and "tabs" or "admin")
 	end)
 
-	-- Compact top Pill UI with ">" icon and "Game Players"
+	-- RESTORED: Top-Right FPS/Ping/Players Pill (StatsFrame)
+	local TopRightFpsLbl, TopRightPingLbl, TopRightPlrLbl = nil, nil, nil
+	if pillUIFPSEnabled then
+		StatsFrame = Instance.new("Frame")
+		StatsFrame.Name = "StatsFrame"
+		StatsFrame.Size = UDim2.new(0, 178, 0, 28)
+		StatsFrame.Position = UDim2.new(1, -190, 0, 10)
+		StatsFrame.BackgroundColor3 = Theme.Shell
+		StatsFrame.BackgroundTransparency = 0.08
+		StatsFrame.Visible = false
+		StatsFrame.ZIndex = 50
+		StatsFrame.Parent = ScreenGui
+		Instance.new("UICorner", StatsFrame).CornerRadius = UDim.new(1, 0)
+		attachDualMovingBorders(StatsFrame, Theme, 1.8)
+
+		local rowLayout = Instance.new("UIListLayout")
+		rowLayout.FillDirection = Enum.FillDirection.Horizontal
+		rowLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+		rowLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		rowLayout.Padding = UDim.new(0, 8)
+		rowLayout.Parent = StatsFrame
+
+		local function makeMiniStat(txt)
+			local l = Instance.new("TextLabel")
+			l.Size = UDim2.new(0, 0, 1, 0)
+			l.AutomaticSize = Enum.AutomaticSize.X
+			l.BackgroundTransparency = 1
+			l.Text = txt
+			l.TextColor3 = Theme.Text
+			l.TextSize = 9.5
+			l.Font = Enum.Font.GothamBold
+			l.ZIndex = 51
+			l.Parent = StatsFrame
+			return l
+		end
+		TopRightFpsLbl = makeMiniStat("FPS 60")
+		TopRightPingLbl = makeMiniStat("0ms")
+		TopRightPlrLbl = makeMiniStat("1p")
+
+		local setStatsPos = attachDrag(StatsFrame, { StatsFrame }, nil, nil)
+		table.insert(positionResetters, function(animate)
+			setStatsPos(UDim2.new(1, -190, 0, 10), animate)
+		end)
+	end
+
+	-- Compact Top-Center Waves Pill UI with ">" icon and "Game Players"
 	local OnlineCardLbl, FpsCardLbl, PingCardLbl, PlrCardLbl = nil, nil, nil, nil
 	local PillTimerLbl, PillSubLbl = nil, nil
 	local waveBar1, waveBar2, waveBar3 = nil, nil, nil
@@ -2226,9 +2402,7 @@ function RealmUI.CreateWindow(config)
 		ExpandedContainer.ZIndex = 51
 		ExpandedContainer.Parent = WavesStatsFrame
 
-		local gameName = "Roblox Experience"
-		local playingCountText = "—"
-
+		local gameName, playingCountText = "Roblox Experience", "—"
 		local HeaderCard = Instance.new("Frame")
 		HeaderCard.Size = UDim2.new(1, 0, 0, 54)
 		HeaderCard.BackgroundColor3 = Theme.Surface
@@ -2357,7 +2531,6 @@ function RealmUI.CreateWindow(config)
 			TweenService:Create(WavesCorner, TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { CornerRadius = isPillExpanded and UDim.new(0, 15) or UDim.new(1, 0) }):Play()
 			TweenService:Create(WavesStatsFrame, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = isPillExpanded and UDim2.new(0, 336, 0, 204) or UDim2.new(0, 198, 0, 32) }):Play()
 		end
-
 		local setWavesPos = attachDrag(WavesStatsFrame, { WavesStatsFrame }, { RestoreBtn }, function() setExpanded(not isPillExpanded) end)
 		RestoreBtn.MouseButton1Click:Connect(function()
 			setExpanded(false)
@@ -2371,7 +2544,7 @@ function RealmUI.CreateWindow(config)
 
 		task.spawn(function()
 			while WavesStatsFrame and WavesStatsFrame.Parent do
-				local elapsed = mySession.Active and (mySession.AccumulatedSeconds + (os.clock() - mySession.StartClock)) or 0
+				local elapsed = sessionActive and (os.clock() - sessionStartClock) or 0
 				PillTimerLbl.Text = formatElapsed(elapsed)
 				OnlineCardLbl.Text = "Game Players " .. playingCountText
 				task.wait(1)
@@ -2392,13 +2565,11 @@ function RealmUI.CreateWindow(config)
 		if showGrip then
 			ResizeGrip.Position = UDim2.fromOffset(Main.AbsolutePosition.X + Main.AbsoluteSize.X - 4, Main.AbsolutePosition.Y + Main.AbsoluteSize.Y - 4)
 		end
-
 		fpsTimer += dt
 		frameCount += 1
 		if fpsTimer >= 0.5 then
 			currentFps = math.floor((frameCount / fpsTimer) + 0.5)
-			frameCount = 0
-			fpsTimer = 0
+			frameCount, fpsTimer = 0, 0
 			currentRadarColor = getFpsRadarColor(currentFps)
 		end
 		local ping = math.floor(LocalPlayer:GetNetworkPing() * 1000)
@@ -2406,6 +2577,9 @@ function RealmUI.CreateWindow(config)
 		if FpsCardLbl then FpsCardLbl.Text = "FPS " .. currentFps end
 		if PingCardLbl then PingCardLbl.Text = "Ping " .. ping .. " ms" end
 		if PlrCardLbl then PlrCardLbl.Text = "Players " .. plrCount end
+		if TopRightFpsLbl then TopRightFpsLbl.Text = "FPS " .. currentFps end
+		if TopRightPingLbl then TopRightPingLbl.Text = ping .. "ms" end
+		if TopRightPlrLbl then TopRightPlrLbl.Text = plrCount .. "p" end
 		if RadarDot then RadarDot.BackgroundColor3 = currentRadarColor end
 		if waveBar1 and waveBar2 and waveBar3 then
 			local t = os.clock() * 4.5
