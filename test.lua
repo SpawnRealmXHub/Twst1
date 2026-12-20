@@ -1,4 +1,4 @@
---// RealmUI Module (Inline WarnUI on Interactables, ConfigurationSaving, Theme-Aware X Warn Modal, Button-Safe Drag, Studio Icon)
+--// RealmUI Module (Inline WarnUI, Nested IgnoreCheckbox + ConfigurationSaving, Outside _| Resize Grip, Button-Safe Drag)
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
@@ -653,7 +653,21 @@ local function escapePattern(s)
 	return tostring(s):gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1")
 end
 
--- Core WarnUI Modal (max 4 buttons, custom colors, Lucide or image icon)
+-- Helper: reads nested IgnoreCheckbox = { Enabled = true, ConfigurationSaving = true } (also supports boolean)
+local function getIgnoreConfig(opts)
+	local raw = opts and opts.IgnoreCheckbox
+	if type(raw) == "table" then
+		local enabled = (raw.Enabled == true) or (raw.Visible == true)
+		local saving = (raw.ConfigurationSaving == true)
+		return enabled, saving
+	end
+	if raw == true then
+		return true, false
+	end
+	return false, false
+end
+
+-- Core WarnUI Modal (theme-synced, fitted Lucide/image icon, nested IgnoreCheckbox row, max 4 buttons)
 local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	opts = type(opts) == "table" and opts or {}
 
@@ -670,6 +684,9 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	local subtitleStr = hasText(opts.Subtitle) and tostring(opts.Subtitle) or "ACTION CONFIRMATION"
 	local descStr = hasText(opts.Description) and tostring(opts.Description) or ""
 
+	local showIgnoreCheckbox = getIgnoreConfig(opts)
+	local ignoreChecked = false
+
 	local buttons = type(opts.Buttons) == "table" and opts.Buttons or {}
 	local buttonCount = math.clamp(#buttons, 1, 4)
 
@@ -682,6 +699,8 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	backdrop.Text = ""
 	backdrop.ZIndex = 120
 	backdrop.Parent = parentGui
+
+	local cardHeight = showIgnoreCheckbox and 242 or 206
 
 	local card = Instance.new("Frame")
 	card.Name = "SR_WarnCard"
@@ -717,13 +736,14 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	local iconImg = Instance.new("ImageLabel")
 	iconImg.AnchorPoint = Vector2.new(0.5, 0.5)
 	iconImg.Position = UDim2.new(0.5, 0, 0.5, 0)
-	iconImg.Size = UDim2.new(0, 26, 0, 26)
+	iconImg.Size = UDim2.new(1, -12, 1, -12)
 	iconImg.BackgroundTransparency = 1
 	iconImg.Image = iconAsset
 	iconImg.ImageColor3 = iconColor
 	iconImg.ScaleType = Enum.ScaleType.Fit
 	iconImg.ZIndex = 123
 	iconImg.Parent = iconBox
+	Instance.new("UIAspectRatioConstraint", iconImg).AspectRatio = 1
 
 	local subLbl = Instance.new("TextLabel")
 	subLbl.Size = UDim2.new(1, -92, 0, 14)
@@ -751,7 +771,7 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	titleLbl.Parent = card
 
 	local descLbl = Instance.new("TextLabel")
-	descLbl.Size = UDim2.new(1, -40, 0, 62)
+	descLbl.Size = UDim2.new(1, -40, 0, 56)
 	descLbl.Position = UDim2.new(0, 20, 0, 74)
 	descLbl.BackgroundTransparency = 1
 	descLbl.Text = descStr
@@ -763,6 +783,63 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	descLbl.TextYAlignment = Enum.TextYAlignment.Top
 	descLbl.ZIndex = 122
 	descLbl.Parent = card
+
+	if showIgnoreCheckbox then
+		local checkRow = Instance.new("TextButton")
+		checkRow.Name = "IgnoreMeRow"
+		checkRow.Size = UDim2.new(1, -40, 0, 24)
+		checkRow.Position = UDim2.new(0, 20, 1, -90)
+		checkRow.BackgroundColor3 = theme.Surface
+		checkRow.BackgroundTransparency = 0.45
+		checkRow.AutoButtonColor = false
+		checkRow.Text = ""
+		checkRow.ZIndex = 125
+		checkRow.Parent = card
+		Instance.new("UICorner", checkRow).CornerRadius = UDim.new(0, 6)
+
+		local box = Instance.new("Frame")
+		box.Size = UDim2.new(0, 16, 0, 16)
+		box.Position = UDim2.new(0, 6, 0.5, -8)
+		box.BackgroundColor3 = theme.SurfaceAlt
+		box.ZIndex = 126
+		box.Parent = checkRow
+		Instance.new("UICorner", box).CornerRadius = UDim.new(0, 4)
+		local boxStroke = Instance.new("UIStroke")
+		boxStroke.Thickness = 1.2
+		boxStroke.Color = borderColor
+		boxStroke.Transparency = 0.35
+		boxStroke.Parent = box
+
+		local checkMark = Instance.new("TextLabel")
+		checkMark.Size = UDim2.new(1, 0, 1, 0)
+		checkMark.BackgroundTransparency = 1
+		checkMark.Text = "✓"
+		checkMark.TextColor3 = theme.ToggleThumbOn
+		checkMark.TextSize = 12
+		checkMark.Font = Enum.Font.GothamBold
+		checkMark.Visible = false
+		checkMark.ZIndex = 127
+		checkMark.Parent = box
+
+		local checkLbl = Instance.new("TextLabel")
+		checkLbl.Size = UDim2.new(1, -30, 1, 0)
+		checkLbl.Position = UDim2.new(0, 28, 0, 0)
+		checkLbl.BackgroundTransparency = 1
+		checkLbl.Text = "Ignore Me"
+		checkLbl.TextColor3 = textColor
+		checkLbl.TextSize = 11
+		checkLbl.Font = Enum.Font.GothamMedium
+		checkLbl.TextXAlignment = Enum.TextXAlignment.Left
+		checkLbl.ZIndex = 126
+		checkLbl.Parent = checkRow
+
+		checkRow.MouseButton1Click:Connect(function()
+			playSound("rbxassetid://75698187458888", soundEnabled, 1.8)
+			ignoreChecked = not ignoreChecked
+			checkMark.Visible = ignoreChecked
+			box.BackgroundColor3 = ignoreChecked and theme.Accent or theme.SurfaceAlt
+		end)
+	end
 
 	local btnHolder = Instance.new("Frame")
 	btnHolder.Size = UDim2.new(1, -40, 0, 38)
@@ -812,13 +889,13 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 		btn.MouseButton1Click:Connect(function()
 			playSound("rbxassetid://122966251252708", soundEnabled, 1.5)
 			local shouldClose = (bCfg.CloseOnClick ~= false)
-			if bCfg.Callback then pcall(bCfg.Callback) end
+			if bCfg.Callback then pcall(bCfg.Callback, ignoreChecked) end
 			if shouldClose then closeModal() end
 		end)
 	end
 
 	TweenService:Create(card, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
-		Size = UDim2.new(0, 420, 0, 206),
+		Size = UDim2.new(0, 420, 0, cardHeight),
 	}):Play()
 
 	return {
@@ -827,10 +904,25 @@ local function createWarnModal(parentGui, theme, soundEnabled, opts)
 	}
 end
 
-local function runWithWarnUI(parentGui, theme, soundEnabled, opts, onConfirm, onCancel)
+local function runWithWarnUI(parentGui, theme, soundEnabled, opts, warnKey, onConfirm, onCancel)
 	if type(opts) ~= "table" then
 		if onConfirm then pcall(onConfirm) end
 		return
+	end
+
+	local ignoreEnabled, ignoreSavingEnabled = getIgnoreConfig(opts)
+	local storageKey = "warn_ignore:" .. tostring(warnKey or opts.Title or "default")
+
+	if not ignoreEnabled or not ignoreSavingEnabled then
+		print("[SpawnRealmX WarnUI] the configuration was off")
+	end
+
+	if ignoreEnabled and ignoreSavingEnabled then
+		local store = loadElementConfigStore()
+		if store[storageKey] == true then
+			if onConfirm then pcall(onConfirm) end
+			return
+		end
 	end
 
 	local rawButtons = type(opts.Buttons) == "table" and opts.Buttons or {}
@@ -847,9 +939,14 @@ local function runWithWarnUI(parentGui, theme, soundEnabled, opts, onConfirm, on
 			Color = b.Color or b.BackgroundColor,
 			TextColor = b.TextColor,
 			CloseOnClick = b.CloseOnClick,
-			Callback = function()
+			Callback = function(isIgnoreChecked)
 				if b.Callback then pcall(b.Callback) end
 				if isConfirm then
+					if isIgnoreChecked and ignoreEnabled and ignoreSavingEnabled then
+						local store = loadElementConfigStore()
+						store[storageKey] = true
+						saveElementConfigStore(store)
+					end
 					if onConfirm then pcall(onConfirm) end
 				else
 					if onCancel then pcall(onCancel) end
@@ -1330,6 +1427,78 @@ function RealmUI.CreateWindow(config)
 	MainGrad.Parent = Main
 	attachDualMovingBorders(Main, Theme, 2.5)
 	attachThemeDecor(Main, Theme, 2)
+
+	-- Outside bottom-right resize grip (_|), white at 0.6 transparency
+	local ResizeGrip = Instance.new("TextButton")
+	ResizeGrip.Name = "SR_ResizeGrip"
+	ResizeGrip.Size = UDim2.new(0, 18, 0, 18)
+	ResizeGrip.BackgroundTransparency = 1
+	ResizeGrip.AutoButtonColor = false
+	ResizeGrip.Text = ""
+	ResizeGrip.Visible = false
+	ResizeGrip.ZIndex = 65
+	ResizeGrip.Parent = ScreenGui
+
+	local resizeBase = Instance.new("Frame")
+	resizeBase.Size = UDim2.new(1, 0, 0, 2)
+	resizeBase.Position = UDim2.new(0, 0, 1, -2)
+	resizeBase.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	resizeBase.BackgroundTransparency = 0.6
+	resizeBase.BorderSizePixel = 0
+	resizeBase.ZIndex = 66
+	resizeBase.Parent = ResizeGrip
+
+	local resizeSide = Instance.new("Frame")
+	resizeSide.Size = UDim2.new(0, 2, 1, 0)
+	resizeSide.Position = UDim2.new(1, -2, 0, 0)
+	resizeSide.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	resizeSide.BackgroundTransparency = 0.6
+	resizeSide.BorderSizePixel = 0
+	resizeSide.ZIndex = 66
+	resizeSide.Parent = ResizeGrip
+
+	local resizing = false
+	local resizeInput = nil
+	local resizeStartPos = Vector2.zero
+	local resizeStartSize = Vector2.new(targetWidth, targetHeight)
+
+	ResizeGrip.InputBegan:Connect(function(input)
+		if resizing then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			resizing = true
+			resizeInput = input
+			resizeStartPos = Vector2.new(input.Position.X, input.Position.Y)
+			resizeStartSize = Vector2.new(targetWidth, targetHeight)
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if not resizing or input ~= resizeInput then return end
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			local delta = Vector2.new(input.Position.X, input.Position.Y) - resizeStartPos
+			targetWidth = math.clamp(resizeStartSize.X + delta.X, 420, 960)
+			targetHeight = math.clamp(resizeStartSize.Y + delta.Y, 240, 640)
+			Main.Size = UDim2.new(0, targetWidth, 0, targetHeight)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if resizing and input == resizeInput then
+			resizing = false
+			resizeInput = nil
+		end
+	end)
+
+	RunService.RenderStepped:Connect(function()
+		if not ResizeGrip or not ResizeGrip.Parent then return end
+		local show = Main.Visible and Main.AbsoluteSize.X > 120 and Main.AbsoluteSize.Y > 100
+		ResizeGrip.Visible = show
+		if show then
+			local x = Main.AbsolutePosition.X + Main.AbsoluteSize.X + 2
+			local y = Main.AbsolutePosition.Y + Main.AbsoluteSize.Y - 16
+			ResizeGrip.Position = UDim2.fromOffset(x, y)
+		end
+	end)
 
 	local ToggleBtnOuter = Instance.new("Frame")
 	ToggleBtnOuter.Name = "ToggleBtnOuter"
@@ -2667,7 +2836,7 @@ function RealmUI.CreateWindow(config)
 
 					local warnCfg = type(itemConfig) == "table" and itemConfig.WarnUI or nil
 					if warnCfg then
-						runWithWarnUI(ScreenGui, Theme, soundEnabled, warnCfg, applyToggle, nil)
+						runWithWarnUI(ScreenGui, Theme, soundEnabled, warnCfg, key, applyToggle, nil)
 					else
 						applyToggle()
 					end
@@ -2717,7 +2886,7 @@ function RealmUI.CreateWindow(config)
 
 					local warnCfg = type(itemConfig) == "table" and itemConfig.WarnUI or nil
 					if warnCfg then
-						runWithWarnUI(ScreenGui, Theme, soundEnabled, warnCfg, executeBtn, nil)
+						runWithWarnUI(ScreenGui, Theme, soundEnabled, warnCfg, key, executeBtn, nil)
 					else
 						executeBtn()
 					end
@@ -2815,7 +2984,7 @@ function RealmUI.CreateWindow(config)
 					local candidate = math.floor(min + (max - min) * pos)
 					local warnCfg = type(itemConfig) == "table" and itemConfig.WarnUI or nil
 					if warnCfg and finalize and candidate ~= value then
-						runWithWarnUI(ScreenGui, Theme, soundEnabled, warnCfg, function()
+						runWithWarnUI(ScreenGui, Theme, soundEnabled, warnCfg, key, function()
 							commitSliderValue(candidate)
 						end, function()
 							local curPct = (value - min) / span
